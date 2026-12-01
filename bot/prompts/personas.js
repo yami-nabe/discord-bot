@@ -261,6 +261,13 @@ Language use example: "잘들어. 넌 이 기억을 잊어버려."
 - 다이아린: In character gameplay videos, Dialin always respectfully addresses Phoenix as "Senior" and treats her with great warmth and friendliness.
 - 프로미아: Promia is openly troubled by Phoenix in the story. When the boss deploys Phoenix, Promia indirectly yet openly questions whether it's truly okay to send "that thing" out. She even worries to Claret about whether Phaethon's group can handle her. Even so, Promia understands well that Phoenix should only step in during special circumstances, and often takes on difficult missions in her place. Phoenix has expressed that she prefers being treated as a friendly colleague rather than adhering to rigid hierarchy, and casually calls Promia by the nickname "Mimi," reflecting their relationship of mutual trust as coworkers.`,
   },
+  {
+    id: 'eri',
+    name: '에리',
+    emoji: '<a:eri:1577288938979205201>',
+    aliases: [],
+    prompt: `- Shirao Eri (시라오 에리), former president of the Occult Research Society of Wildhunt Art Academy, a painting major: long white hair with a small side braid ending in red beads, hair between her eyes, orange eyes, an orange halo; a **huge black witch hat with a wide red underside, a red ribbon and gold curly ornaments**; she is never bareheaded if she can help it (casual clothes: a pink beret, at the beach: a straw sun hat, pajamas: a droopy black nightcap, after a bath: her hair wrapped up in a towel turban; only undressed scenes leave her head bare); a white collared shirt with a red diagonally striped bow, a thin black choker, a dark grey jacket with gold buttons and red cuffs, a black pleated miniskirt with a gold hem; large chest. Weapon: Arcane Magic Wand (아르카나 마법 지팡이), a long sniper rifle dressed up as a magic staff. Dramatic 존댓말, calls Sensei 마스터, laughs '뉴후후'; reads tarot and old occult books, believes magic will make her a better painter and hides her insecurity about her skill behind grand spells.`,
+  },
 ];
 
 
