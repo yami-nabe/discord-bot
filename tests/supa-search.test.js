@@ -75,6 +75,7 @@ test('search prompts pass the exact query and distinguish search evidence from i
 function loadGemini(post, {
   getAccessToken = async () => 'test-token',
   setTimeout = () => { throw new Error('Unexpected retry'); },
+  logError = () => {},
   regions,
 } = {}) {
   const dependencies = {
@@ -84,7 +85,7 @@ function loadGemini(post, {
   const context = vm.createContext({
     module: { exports: {} },
     process: { env: { VERTEX_JSON: JSON.stringify({ project_id: 'test-project' }) } },
-    console: { error() {}, warn() {} },
+    console: { error: logError, warn() {} },
     setTimeout,
     regions,
     require(name) {
@@ -96,6 +97,26 @@ function loadGemini(post, {
   if (regions) vm.runInContext('VERTEX_REGIONS.splice(0, VERTEX_REGIONS.length, ...regions)', context);
   return context.module.exports;
 }
+
+test('Vertex sends inline image data but redacts it from failed requests', async () => {
+  const image = { mimeType: 'image/png', data: 'cHJpdmF0ZQ==' };
+  const logs = [];
+  let payload;
+  const { sendVertexRequest } = loadGemini(async (url, body) => {
+    payload = body;
+    throw Object.assign(new Error(image.data), { response: { status: 400, data: body } });
+  }, {
+    setTimeout: resolve => resolve(),
+    logError: (...args) => logs.push(args),
+  });
+  await assert.rejects(
+    sendVertexRequest([{ role: 'user', parts: [{ inlineData: image }, { text: '질문' }] }]),
+    { message: 'Vertex AI 이미지 요청 실패' }
+  );
+  assert.deepEqual(payload.contents[0].parts[0].inlineData, image);
+  assert.match(JSON.stringify(logs), /400/);
+  assert.ok(!JSON.stringify(logs).includes(image.data));
+});
 
 test('Vertex search enables Google Search and extracts all public text and real source URLs', async () => {
   let payload;

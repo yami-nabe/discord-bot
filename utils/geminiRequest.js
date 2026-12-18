@@ -151,13 +151,18 @@ async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEF
             return text;
 
         } catch (error) {
-            console.error(`Vertex AI ${region} 요청 중 오류 발생:`, error.response ? error.response.data : error.message);
+            // 잘못된 입력을 그대로 반환하는 오류에도 첨부 데이터가 노출되지 않게 합니다.
+            const hasMedia = Array.isArray(chatHistory) &&
+                chatHistory.some(message => message?.parts?.some(part => part.inlineData));
+            const status = error.response?.status;
+            const detail = hasMedia ? `이미지 요청 실패 (${status || '연결 오류'})` : error.response?.data ?? error.message;
+            console.error(`Vertex AI ${region} 요청 중 오류 발생:`, detail);
 
             // 리전 장애로 재시도할 때는 해당 호출의 리전만 바꿉니다.
-            const status = error.response?.status;
             if (!googleSearch && (status === 429 || status >= 500 || (!error.response && error.request))) {
                 regionIndex = (regionIndex + 1) % VERTEX_REGIONS.length;
             }
+            if (hasMedia) throw new Error('Vertex AI 이미지 요청 실패');
             throw new Error(`Vertex AI 요청 실패: ${error.message}`);
         }
     };

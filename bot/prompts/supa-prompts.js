@@ -72,7 +72,7 @@ ${logText}
 
 // @이름 호출은 해당 채널에 작성된 설정만 사용합니다. 공통 기본값/상속은 없습니다.
 // systemPrompt: 시스템 프롬프트. 빈 문자열이면 전달하지 않습니다.
-// buildContents(logText, userRequest, persona): user/model 메시지 배열 전체를 직접 구성합니다.
+// imageParts는 현재 사용자 질문에만 붙이고 대화 기록에는 넣지 않습니다.
 // logText(대화 기록), userRequest(호출 내용), persona.name/prompt(캐릭터 설정)를 사용할 수 있습니다.
 // 날짜가 필요하면 getCurrentKRDate()를 사용하세요. 어떤 내용도 자동으로 추가하지 않습니다.
 // 빈 메시지 틀만 있는 채널은 프롬프트 작성 전까지 API를 호출하지 않습니다.
@@ -88,7 +88,7 @@ const CHANNEL_REPLY_PROMPTS = {
 - Please remember that the work in this session is a collaborative effort between AI and users.
 - Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
 
-    buildContents(logText, userRequest, persona) {
+    buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
       const currentYear = currentDate.slice(0, 4);
       const contents = [
@@ -157,7 +157,7 @@ ${logText}
         },
         {
           role: 'user',
-          parts: [{ text: `You should reply to this message user input:
+          parts: [...imageParts, { text: `You should reply to this message user input:
 ${userRequest}
 ` }],
         },
@@ -206,7 +206,7 @@ Understood. AI will respond following the guidelines and the user's input. 한�
 - Do not explicitly showcase the given settings or profiles. This is prose writing, not coding. Trust the reader's comprehension.
 - Please remember that the work in this session is a collaborative effort between AI and users.
 - Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
-    buildContents(logText, userRequest, persona) {
+    buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
       const currentYear = currentDate.slice(0, 4);
       const contents = [
@@ -275,7 +275,7 @@ ${logText}
         },
         {
           role: 'user',
-          parts: [{ text: `# Basic Guideline
+          parts: [...imageParts, { text: `# Basic Guideline
 - Avoid repetition/self-plagiarism. Meaningless repetition is strictly prohibited.
 - When creating content, keep in mind that the output language does not always reflect the character's own language or culture. Just as aliens in Japanese anime all speak Japanese, the output language is merely a medium used to deliver the story to the reader.
 
@@ -319,7 +319,7 @@ Understood. AI will respond following the guidelines and the user's input. 한�
 - Do not explicitly showcase the given settings or profiles. This is prose writing, not coding. Trust the reader's comprehension.
 - Please remember that the work in this session is a collaborative effort between AI and users.
 - Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
-    buildContents(logText, userRequest, persona) {
+    buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
       const currentYear = currentDate.slice(0, 4);
       const contents = [
@@ -388,7 +388,7 @@ ${logText}
         },
         {
           role: 'user',
-          parts: [{ text: `# Basic Guideline
+          parts: [...imageParts, { text: `# Basic Guideline
 - Avoid repetition/self-plagiarism. Meaningless repetition is strictly prohibited.
 - When creating content, keep in mind that the output language does not always reflect the character's own language or culture. Just as aliens in Japanese anime all speak Japanese, the output language is merely a medium used to deliver the story to the reader.
 
@@ -428,14 +428,16 @@ function buildReplyPrompt(
   logText,
   userRequest,
   persona = DEFAULT_PERSONA,
-  channelId
+  channelId,
+  image = null
 ) {
   const channelPrompt = CHANNEL_REPLY_PROMPTS[channelId];
   if (!channelPrompt) {
     throw new Error(`채널 ${channelId}의 호출 프롬프트가 등록되지 않았습니다.`);
   }
 
-  const contents = channelPrompt.buildContents(logText, userRequest, persona);
+  const imageParts = image ? [{ inlineData: image }] : [];
+  const contents = channelPrompt.buildContents(logText, userRequest, persona, imageParts);
   if (!contents.some((message) => message.parts.some((part) => part.text?.trim()))) {
     throw new Error('이 채널의 호출 프롬프트가 아직 작성되지 않았습니다.');
   }

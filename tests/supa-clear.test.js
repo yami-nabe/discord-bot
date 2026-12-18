@@ -3,6 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { readPersonaImage } = require('../utils/supaImage');
+const { matchPersonaRequest } = require('../bot/prompts/personas');
+const { buildReplyPrompt } = require('../bot/prompts/supa-prompts');
 
 const TARGET_CHANNEL = '1246070709789261924';
 const OTHER_CHANNEL = '1327739713427341343';
@@ -14,8 +17,8 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-// Discord 로그인, 외부 API, 실제 프롬프트 없이 메시지 처리 전체를 실행합니다.
-function loadBot({ request = async () => 'answer', send, search, quota } = {}) {
+// Discord 로그인과 외부 API 없이 메시지 처리 전체를 실행합니다.
+function loadBot({ request = async () => 'answer', send, search, quota, download } = {}) {
   const handlers = new Map();
   const apiCalls = [];
   const searchCalls = [];
@@ -57,13 +60,15 @@ function loadBot({ request = async () => 'answer', send, search, quota } = {}) {
       },
     },
     '../utils/supaSearch': { ...require('../utils/supaSearch'), searchQuota: quota },
+    '../utils/supaImage': {
+      readPersonaImage: (files) => readPersonaImage(files, download || (() => assert.fail('unexpected download'))),
+    },
     './prompts/personas': {
       PERSONAS: [persona], DEFAULT_PERSONA: persona,
-      matchPersonaRequest: (content) => content.startsWith('@테스트 ')
-        ? { persona, userRequest: content.slice('@테스트 '.length) } : null,
+      matchPersonaRequest: (content) => matchPersonaRequest(content, [persona]),
     },
     './prompts/supa-prompts': {
-      buildReplyPrompt: (log, userRequest) => ({ contents: [{ log, userRequest }] }),
+      buildReplyPrompt: download ? buildReplyPrompt : (log, userRequest) => ({ contents: [{ log, userRequest }] }),
       buildSummaryPrompt: (log) => ({ log, summary: true }),
       buildSearchPrompt: (query) => ({ contents: [{ role: 'user', parts: [{ text: query }] }] }),
       buildSearchContext: (query, result) => JSON.stringify({ query, result }),
@@ -96,6 +101,92 @@ function message(content, channelId = TARGET_CHANNEL, overrides = {}) {
     ...overrides,
   };
 }
+
+function withImages(content, files = [{}], channelId = TARGET_CHANNEL) {
+  const attachments = new Map(files.map((file, index) => [String(index), {
+    url: 'https://cdn.discordapp.com/attachments/123/456/private.png?signature=secret',
+    name: 'private.png', contentType: 'image/png', size: 12, ...file,
+  }]));
+  return message(content, channelId, { attachments });
+}
+
+test('only the current question gets the image, even with identical cached text and repeated uploads', async () => {
+  const question = '@테스트 뭐가 보여?';
+  let downloads = 0;
+  const bot = loadBot({
+    download: async () => ({ data: Buffer.from('image-' + ++downloads) }),
+    request: async (contents) => JSON.stringify(contents).includes('inlineData') ? 'image answer' : 'text answer',
+  });
+  await bot.handle(message(question));
+  for (let i = 1; i <= 2; i++) {
+    await bot.handle(withImages(question));
+    const { contents } = bot.apiCalls[i];
+    const parts = contents.flatMap(m => m.parts).filter(p => p.inlineData);
+    assert.deepEqual(parts, [{ inlineData: {
+      mimeType: 'image/png', data: Buffer.from('image-' + i).toString('base64'),
+    } }]);
+    const turn = contents.find(m => m.parts.includes(parts[0]));
+    assert.equal(turn.role, 'user');
+    assert.ok(turn.parts.some(p => p.text?.includes('뭐가 보여?')));
+    assert.doesNotMatch(JSON.stringify(contents), /private\.png|signature=secret/);
+  }
+  const log = bot.channelLogs.get(TARGET_CHANNEL);
+  assert.equal(log.lastReplyResponse, 'text answer');
+  assert.equal(log.getLog().at(-2).content, question + ' [이미지]');
+  assert.equal(log.getLog().at(-1).content, 'image answer');
+  await bot.handle(message('@테스트 다음 질문'));
+  await bot.handle(message('!supa'));
+  for (const value of [log, ...bot.apiCalls.slice(3)]) {
+    assert.match(JSON.stringify(value), /\[이미지\]/);
+    assert.doesNotMatch(JSON.stringify(value), /private\.png|inlineData|aW1hZ2Ut|signature=secret/);
+  }
+});
+
+test('image-only calls and searches attach the file to the persona reply only', async () => {
+  const bot = loadBot({ download: async () => ({ data: Buffer.from('image') }) });
+  await bot.handle(withImages('@테스트', [{ contentType: null, name: 'image.JPG' }], OTHER_CHANNEL));
+  await bot.handle(withImages('@테스트 설명 --search 검색어', [{}], '1390323074112421994'));
+  assert.match(JSON.stringify(bot.apiCalls[0].contents), /image\/jpeg/);
+  assert.match(JSON.stringify(bot.apiCalls[1].contents), /image\/png/);
+  assert.equal(bot.searchCalls.length, 1);
+  assert.doesNotMatch(JSON.stringify(bot.searchCalls), /inlineData|private\.png/);
+  assert.equal(bot.channelLogs.get(OTHER_CHANNEL).lastReplyResponse, null);
+  assert.match(bot.logToText(OTHER_CHANNEL), /@테스트 \[이미지\]/);
+});
+
+test('invalid or unavailable images do not use search quota, call Gemini or enter the log', async () => {
+  let downloads = 0;
+  const bot = loadBot({ download: async (url) => { downloads++; throw new Error(url); } });
+  for (const [files, expected] of [
+    [[{}, {}], /1장/], [[{ contentType: 'text/plain' }], /이미지 파일/],
+    [[{ size: 51 * 1024 * 1024 }], /50MB/], [[{}], /다시 첨부/],
+  ]) {
+    const input = withImages('@테스트 --search 검색어', files);
+    await bot.handle(input);
+    assert.match(input.replies[0], expected);
+    assert.doesNotMatch(input.replies[0], /private\.png|secret/);
+  }
+  assert.equal(downloads, 1);
+  assert.equal(bot.quota.used, 0);
+  assert.equal(bot.apiCalls.length, 0);
+  assert.equal(bot.logToText(TARGET_CHANNEL), '');
+});
+
+test('clear during an image download cancels the old request before search and reply', async () => {
+  const started = deferred();
+  const pending = deferred();
+  const bot = loadBot({ download: async () => { started.resolve(); return pending.promise; } });
+  const input = withImages('@테스트 --search 검색어');
+  const task = bot.handle(input);
+  await started.promise;
+  await bot.handle(message('!clear'));
+  pending.resolve({ data: Buffer.from('old image') });
+  await task;
+  assert.equal(input.replies.length, 0);
+  assert.equal(bot.quota.used, 0);
+  assert.equal(bot.apiCalls.length, 0);
+  assert.equal(bot.logToText(TARGET_CHANNEL), '');
+});
 
 test('clear preserves ordinary conversation and removes persona context and caches only in its own channel', async () => {
   const bot = loadBot();

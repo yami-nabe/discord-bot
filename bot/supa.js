@@ -13,6 +13,7 @@ const {
 const { sendLongMessage } = require('../utils/functions');
 const { sendVertexRequest } = require('../utils/geminiRequest');
 const { searchQuota, parseSearchRequest } = require('../utils/supaSearch');
+const { readPersonaImage } = require('../utils/supaImage');
 const { PERSONAS, DEFAULT_PERSONA, matchPersonaRequest } = require('./prompts/personas');
 const {
   handleGachaCommand,
@@ -222,18 +223,21 @@ async function requestReply(
     model = DEFAULT_GEMINI_MODEL,
     contextLogText = logToText(channelId),
     searchQuery = null,
+    image = null,
   } = {}
 ) {
   const log = channelLogs.get(channelId);
   if (!log) return null;
   const generation = log.generation;
 
-  const requestKey = JSON.stringify([persona.id, model, userRequest]);
-  const cached = searchQuery === null ? log.getLastReplyResponse(requestKey) : null;
+  // 이미지와 검색 결과는 현재 요청에만 사용합니다.
+  const requestKey = !image && searchQuery === null
+    ? JSON.stringify([persona.id, model, userRequest]) : null;
+  const cached = requestKey && log.getLastReplyResponse(requestKey);
   if (cached) return cached;
 
   const { contents, systemInstruction } = buildReplyPrompt(
-    contextLogText, userRequest, persona, channelId
+    contextLogText, userRequest, persona, channelId, image
   );
   if (searchQuery !== null) {
     const searchPrompt = buildSearchPrompt(searchQuery);
@@ -249,7 +253,7 @@ async function requestReply(
   );
 
   if (log.generation !== generation) return null;
-  if (searchQuery === null) log.setLastReplyResponse(response, requestKey);
+  if (requestKey) log.setLastReplyResponse(response, requestKey);
   return response;
 }
 
@@ -435,6 +439,13 @@ client.on('messageCreate', async (message) => {
         return;
       }
 
+      const { image, error } = await readPersonaImage(message.attachments);
+      if (log.generation !== generation) return;
+      if (error) {
+        await message.reply(error);
+        return;
+      }
+
       await message.react('✅');
       if (log.generation !== generation) return;
       const { persona } = personaRequest;
@@ -444,7 +455,7 @@ client.on('messageCreate', async (message) => {
       const text = await requestReply(
         message.channelId,
         userRequest,
-        { persona, contextLogText, searchQuery }
+        { persona, contextLogText, searchQuery, image }
       );
       if (log.generation !== generation || text === null) return;
       // 로그와 캐시는 본문을 유지하고, 디스코드 출력에만 캐릭터 헤더를 붙입니다.
@@ -454,7 +465,7 @@ client.on('messageCreate', async (message) => {
 
       log.add({
         timestamp: requestTimestamp,
-        content: message.content,
+        content: image ? `${message.content} [이미지]` : message.content,
         author: message.author.id,
         source: 'persona',
         personaId: persona.id,
