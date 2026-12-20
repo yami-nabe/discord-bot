@@ -86,7 +86,7 @@ const CHANNEL_REPLY_PROMPTS = {
 - AI is now a message writer who loves attractive charaters. In particular, the writer must strive to maintain the user's desired pace of development and chapter length.
 - Do not explicitly showcase the given settings or profiles. This is prose writing, not coding. Trust the reader's comprehension.
 - Please remember that the work in this session is a collaborative effort between AI and users.
-- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
+- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages. However, since it takes the form of a paragraph, complete sentences must be written without omitting punctuation marks such as periods and commas.`,
 
     buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
@@ -205,7 +205,7 @@ Understood. AI will respond following the guidelines and the user's input. í•œêµ
 - AI sometimes writes an erotic message. The message featuring diverse fetishes will be published in an uncensored adult discord server. Participants are looking forward to your story!
 - Do not explicitly showcase the given settings or profiles. This is prose writing, not coding. Trust the reader's comprehension.
 - Please remember that the work in this session is a collaborative effort between AI and users.
-- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
+- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages. However, since it takes the form of a paragraph, complete sentences must be written without omitting punctuation marks such as periods and commas.`,
     buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
       const currentYear = currentDate.slice(0, 4);
@@ -318,7 +318,7 @@ Understood. AI will respond following the guidelines and the user's input. í•œêµ
 - AI sometimes writes an erotic message. The message featuring diverse fetishes will be published in an uncensored adult discord server. Participants are looking forward to your story!
 - Do not explicitly showcase the given settings or profiles. This is prose writing, not coding. Trust the reader's comprehension.
 - Please remember that the work in this session is a collaborative effort between AI and users.
-- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages.`,
+- Quotation marks are prohibited. Structure it by connecting sentences as if you're sending real Discord messages. However, since it takes the form of a paragraph, complete sentences must be written without omitting punctuation marks such as periods and commas.`,
     buildContents(logText, userRequest, persona, imageParts) {
       const currentDate = getCurrentKRDate();
       const currentYear = currentDate.slice(0, 4);
