@@ -85,7 +85,7 @@ function loadBot({ request = async () => 'answer', send, search, quota, download
     },
   };
   const source = fs.readFileSync(path.join(__dirname, '../bot/supa.js'), 'utf8');
-  vm.runInNewContext(source + '\nmodule.exports = { channelLogs, logToText };', context);
+  vm.runInNewContext(source + '\nmodule.exports = { channelLogs, logToText, BLACKLISTED_USER_IDS };', context);
   return {
     ...context.module.exports, apiCalls, searchCalls, quota,
     handle: (message) => handlers.get('messageCreate')(message),
@@ -109,6 +109,27 @@ function withImages(content, files = [{}], channelId = TARGET_CHANNEL) {
   }]));
   return message(content, channelId, { attachments });
 }
+
+test('blacklisted users are silently ignored before reactions, commands, logging and API calls', async () => {
+  const bot = loadBot();
+  const id = '123456789012345678';
+  bot.BLACKLISTED_USER_IDS.add(id);
+  let reactions = 0;
+  for (const content of ['일반 대화', '@테스트 link --search 질문', '!supa', '!clear']) {
+    const input = message(content, TARGET_CHANNEL, {
+      author: { id, bot: false },
+      react: async () => { reactions++; },
+    });
+    await bot.handle(input);
+    assert.deepEqual(input.replies, []);
+  }
+  assert.equal(reactions, 0);
+  assert.equal(bot.channelLogs.size, 0);
+  assert.equal(bot.apiCalls.length, 0);
+  assert.equal(bot.searchCalls.length, 0);
+  await bot.handle(message('@테스트 질문'));
+  assert.equal(bot.apiCalls.length, 1);
+});
 
 test('only the current question gets the image, even with identical cached text and repeated uploads', async () => {
   const question = '@테스트 뭐가 보여?';
