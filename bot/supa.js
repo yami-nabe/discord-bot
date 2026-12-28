@@ -50,19 +50,20 @@ const client = new Client({
   ],
 });
 
-// 요약 및 명령어 허용 채널
-const ALLOWED_CHANNELS = [
-  '1327739713427341343',
-  '669564959709200407',
-  '1408784608820068443',
-  '1246070709789261924',
-  '1390323074112421994'
-];
+// 요약 및 명령어 허용 채널별 대화 유지 시간(분)
+// 각 메시지가 작성된 시점부터 계산합니다. 0이면 이전 대화와 응답 캐시를 사용하지 않습니다.
+const CHANNEL_CONTEXT_MINUTES = {
+  '1327739713427341343': 50,
+  '669564959709200407': 50,
+  '1408784608820068443': 50,
+  '1246070709789261924': 50,
+  '1390323074112421994': 50,
+};
+const ALLOWED_CHANNELS = Object.keys(CHANNEL_CONTEXT_MINUTES);
+const RESPONSE_CACHE_MS = 5 * 60 * 1000;
 
 // 5성/6성 축하 메시지를 보낼 채널
 const GACHA_CELEBRATION_CHANNEL_ID = '1327739713427341343';
-
-const SUPA_LIMIT_TIME = 50 * 60 * 1000; // 50분
 
 client.once(Events.ClientReady, () => {
   console.log(`Supa Memory (gemini) Ready!`);
@@ -82,62 +83,75 @@ function formatTimestamp(timestamp) {
 // TimedLog 클래스
 // ───────────────────────────────────────────────
 class TimedLog {
-  constructor() {
+  constructor(minutes) {
+    this.retentionMs = (Number.isFinite(minutes) && minutes >= 0 ? minutes : 50) * 60 * 1000;
     this.log = [];
     this.generation = 0;
-    this.lastCleanup = Date.now();
+    this.nextExpiry = Infinity;
     this.lastResponse = null;
-    this.lastResponseTime = 0;
+    this.lastResponseExpiresAt = 0;
     this.lastResponseModel = '';
     this.lastReplyResponse = null;
-    this.lastReplyResponseTime = 0;
+    this.lastReplyExpiresAt = 0;
     this.lastReplyRequestKey = '';
   }
 
   add(entry) {
     this.log.push(entry);
+    this.nextExpiry = Math.min(this.nextExpiry, entry.timestamp + this.retentionMs);
     this.cleanup();
   }
 
   cleanup() {
     const now = Date.now();
-    if (now - this.lastCleanup < 5 * 60 * 1000) return;
-    this.lastCleanup = now;
+    if (now < this.nextExpiry) return;
 
-    const threshold = now - SUPA_LIMIT_TIME; // 50분
-    while (this.log.length && this.log[0].timestamp < threshold) {
-      this.log.shift();
-    }
+    // 비동기 응답이 뒤늦게 추가되면 저장 순서와 작성 시간 순서가 다를 수 있습니다.
+    this.nextExpiry = Infinity;
+    this.log = this.log.filter((entry) => {
+      const expiresAt = entry.timestamp + this.retentionMs;
+      if (expiresAt <= now) return false;
+      this.nextExpiry = Math.min(this.nextExpiry, expiresAt);
+      return true;
+    });
   }
 
   getLog() {
+    this.cleanup();
     return this.log;
   }
 
-  setLastResponse(text, model) {
+  // 요청 시점의 대화 중 하나라도 만료되면 해당 응답을 재사용하지 않습니다.
+  cacheDeadline() {
+    return Math.min(this.nextExpiry, Date.now() + Math.min(RESPONSE_CACHE_MS, this.retentionMs));
+  }
+
+  setLastResponse(text, model, expiresAt) {
+    if (expiresAt <= Date.now()) return;
     this.lastResponse = text;
-    this.lastResponseTime = Date.now();
+    this.lastResponseExpiresAt = expiresAt;
     this.lastResponseModel = model;
   }
 
   getLastResponse(model) {
     if (
-      Date.now() - this.lastResponseTime < 5 * 60 * 1000 &&
+      Date.now() < this.lastResponseExpiresAt &&
       this.lastResponseModel === model
     )
       return this.lastResponse;
     return null;
   }
 
-  setLastReplyResponse(text, requestKey) {
+  setLastReplyResponse(text, requestKey, expiresAt) {
+    if (expiresAt <= Date.now()) return;
     this.lastReplyResponse = text;
-    this.lastReplyResponseTime = Date.now();
+    this.lastReplyExpiresAt = expiresAt;
     this.lastReplyRequestKey = requestKey;
   }
 
   getLastReplyResponse(requestKey) {
     if (
-      Date.now() - this.lastReplyResponseTime < 5 * 60 * 1000 &&
+      Date.now() < this.lastReplyExpiresAt &&
       this.lastReplyRequestKey === requestKey
     )
       return this.lastReplyResponse;
@@ -145,6 +159,7 @@ class TimedLog {
   }
 
   logCheck() {
+    this.cleanup();
     if (!this.log.length) return 'The log is empty.';
     const first = this.log[0];
     const last = this.log[this.log.length - 1];
@@ -157,13 +172,15 @@ class TimedLog {
 
   clearPersonaLogs() {
     this.log = this.log.filter((entry) => entry.source !== 'persona');
+    this.nextExpiry = 0;
+    this.cleanup();
     // 초기화 전에 시작한 비동기 요청이 기록과 캐시를 다시 채우지 못하게 합니다.
     this.generation++;
     this.lastResponse = null;
-    this.lastResponseTime = 0;
+    this.lastResponseExpiresAt = 0;
     this.lastResponseModel = '';
     this.lastReplyResponse = null;
-    this.lastReplyResponseTime = 0;
+    this.lastReplyExpiresAt = 0;
     this.lastReplyRequestKey = '';
   }
 }
@@ -213,10 +230,11 @@ async function requestSummary(channelId, model = DEFAULT_GEMINI_MODEL) {
   if (cached) return cached;
 
   const prompt = buildSummaryPrompt(logToText(channelId));
+  const expiresAt = log.cacheDeadline();
   const response = await sendVertexRequest(prompt, {}, model);
 
   if (log.generation !== generation) return null;
-  log.setLastResponse(response, model);
+  log.setLastResponse(response, model, expiresAt);
   return editSupaOutput(response);
 }
 
@@ -241,6 +259,7 @@ async function requestReply(
   const cached = requestKey && log.getLastReplyResponse(requestKey);
   if (cached) return cached;
 
+  const expiresAt = log.cacheDeadline();
   const { contents, systemInstruction } = buildReplyPrompt(
     contextLogText, userRequest, persona, channelId, image
   );
@@ -258,7 +277,7 @@ async function requestReply(
   );
 
   if (log.generation !== generation) return null;
-  if (requestKey) log.setLastReplyResponse(response, requestKey);
+  if (requestKey) log.setLastReplyResponse(response, requestKey, expiresAt);
   return response;
 }
 
@@ -391,7 +410,7 @@ client.on('messageCreate', async (message) => {
   if (BLACKLISTED_USER_IDS.has(message.author.id)) return;
 
   if (!channelLogs.has(message.channelId))
-    channelLogs.set(message.channelId, new TimedLog());
+    channelLogs.set(message.channelId, new TimedLog(CHANNEL_CONTEXT_MINUTES[message.channelId]));
 
   const log = channelLogs.get(message.channelId);
   const generation = log.generation;

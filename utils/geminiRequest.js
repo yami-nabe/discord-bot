@@ -4,7 +4,7 @@ const {getAccessToken} = require("./functions");
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const SNACK_API_KEY = process.env.SNACK_API_KEY;
-const VERTEX_JSON = JSON.parse(process.env.VERTEX_JSON);
+const VERTEX_JSON = process.env.VERTEX_JSON ? JSON.parse(process.env.VERTEX_JSON) : null;
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-carbon';
 const MAX_REQUEST_RETRIES = 3;
@@ -92,6 +92,7 @@ const defaultGenerationConfig = {
  * @returns {Promise<string|{text: string, sources: Array<{title: string, uri: string}>}>} 일반 답변 또는 검색 결과
  */
 async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEFAULT_GEMINI_MODEL, systemInstruction, { googleSearch = false } = {}) {
+    if (!VERTEX_JSON) throw new Error('Vertex AI 사용에는 VERTEX_JSON 설정이 필요합니다.');
     if (!VERTEX_REGIONS.length) {
         throw new Error('VERTEX_REGIONS에 Vertex AI 리전을 하나 이상 지정해주세요.');
     }
@@ -174,9 +175,10 @@ async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEF
  * Gemini AI에 요청을 보내는 범용 함수
  * @param {Array} chatHistory - 채팅 히스토리 배열 (role과 parts를 포함한 객체들)
  * @param {Object} generationConfig - 생성 설정 (maxOutputTokens, temperature 등)
+ * @param {Object} [systemInstruction] - 시스템 프롬프트 ({ parts: [{ text }] })
  * @returns {Promise<string>} AI 응답 텍스트
  */
-async function sendGeminiRequest(chatHistory, generationConfig = {}) {
+async function sendGeminiRequest(chatHistory, generationConfig = {}, systemInstruction) {
     return withRequestRetry(async () => {
         try {
             // 기본 설정과 사용자 설정 병합
@@ -187,6 +189,7 @@ async function sendGeminiRequest(chatHistory, generationConfig = {}) {
                 `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent?key=${GEMINI_API_KEY}`,
                 {
                     contents: chatHistory,
+                    ...(systemInstruction ? { systemInstruction } : {}),
                     generationConfig: config,
                     safetySettings: defaultSafetySettings,
                 },

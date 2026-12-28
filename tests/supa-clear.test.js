@@ -18,7 +18,7 @@ function deferred() {
 }
 
 // Discord 로그인과 외부 API 없이 메시지 처리 전체를 실행합니다.
-function loadBot({ request = async () => 'answer', send, search, quota, download } = {}) {
+function loadBot({ request = async () => 'answer', send, search, quota, download, now = Date.now } = {}) {
   const handlers = new Map();
   const apiCalls = [];
   const searchCalls = [];
@@ -79,13 +79,14 @@ function loadBot({ request = async () => 'answer', send, search, quota, download
   };
   const context = {
     module: { exports: {} }, console, process: { env: {} },
+    Date: class extends Date { static now() { return now(); } },
     require(name) {
       if (Object.hasOwn(dependencies, name)) return dependencies[name];
       throw new Error(`Unexpected dependency: ${name}`);
     },
   };
   const source = fs.readFileSync(path.join(__dirname, '../bot/supa.js'), 'utf8');
-  vm.runInNewContext(source + '\nmodule.exports = { channelLogs, logToText, BLACKLISTED_USER_IDS };', context);
+  vm.runInNewContext(source + '\nmodule.exports = { channelLogs, logToText, BLACKLISTED_USER_IDS, CHANNEL_CONTEXT_MINUTES };', context);
   return {
     ...context.module.exports, apiCalls, searchCalls, quota,
     handle: (message) => handlers.get('messageCreate')(message),
@@ -109,6 +110,87 @@ function withImages(content, files = [{}], channelId = TARGET_CHANNEL) {
   }]));
   return message(content, channelId, { attachments });
 }
+
+test('channel windows expire individual messages on the first request after idle time', async () => {
+  let now = 0;
+  const bot = loadBot({ now: () => now });
+  bot.CHANNEL_CONTEXT_MINUTES[TARGET_CHANNEL] = 2;
+  bot.CHANNEL_CONTEXT_MINUTES[OTHER_CHANNEL] = 60;
+  for (const channel of [TARGET_CHANNEL, OTHER_CHANNEL]) {
+    await bot.handle(message('old text', channel));
+    await bot.handle(message('@테스트 old question', channel));
+  }
+  now = 60_000;
+  await bot.handle(message('recent text'));
+  now = 120_000;
+  await bot.handle(message('!supa'));
+  assert.match(bot.apiCalls.at(-1).log, /recent text/);
+  assert.doesNotMatch(bot.apiCalls.at(-1).log, /old text|old question|answer/);
+  await bot.handle(message('@테스트 new question'));
+  assert.equal(bot.apiCalls.at(-1).log, bot.apiCalls.at(-2).log);
+  now = 55 * 60_000;
+  await bot.handle(message('!supa', OTHER_CHANNEL));
+  assert.match(bot.apiCalls.at(-1).log, /old text[\s\S]*old question[\s\S]*answer/);
+  assert.equal(bot.logToText(TARGET_CHANNEL), '');
+});
+
+test('summary and reply caches cannot outlive the context used to create them', async () => {
+  let now = 0;
+  const bot = loadBot({ now: () => now });
+  bot.CHANNEL_CONTEXT_MINUTES[TARGET_CHANNEL] = 10;
+  await bot.handle(message('expiring text'));
+  const repeat = async () => {
+    await bot.handle(message('!supa'));
+    await bot.handle(message('@테스트 repeat'));
+  };
+  now = 9 * 60_000;
+  await repeat();
+  now = 10 * 60_000 - 1;
+  await repeat();
+  assert.equal(bot.apiCalls.length, 2);
+  now++;
+  await repeat();
+  assert.equal(bot.apiCalls.length, 4);
+  for (const call of bot.apiCalls.slice(2)) {
+    assert.doesNotMatch(call.log, /expiring text/);
+    assert.match(call.log, /@테스트 repeat/);
+  }
+});
+
+test('zero minutes disables history and reuse while allowing new requests', async () => {
+  const bot = loadBot();
+  bot.CHANNEL_CONTEXT_MINUTES[TARGET_CHANNEL] = 0;
+  await bot.handle(message('ordinary text'));
+  for (const command of ['@테스트 repeat', '@테스트 repeat', '!supa', '!supa']) {
+    await bot.handle(message(command));
+  }
+  assert.equal(bot.apiCalls.length, 4);
+  assert.ok(bot.apiCalls.every(call => call.log === ''));
+  assert.equal(bot.logToText(TARGET_CHANNEL), '');
+});
+
+test('late replies cannot restore expired questions or cache an expired context', async () => {
+  let now = 0;
+  const started = deferred();
+  const pending = deferred();
+  const bot = loadBot({ now: () => now, request: async () => {
+    started.resolve();
+    return pending.promise;
+  } });
+  bot.CHANNEL_CONTEXT_MINUTES[TARGET_CHANNEL] = 1;
+  await bot.handle(message('old text'));
+  const task = bot.handle(message('@테스트 delayed question'));
+  await started.promise;
+  now = 50_000;
+  await bot.handle(message('new text'));
+  now = 60_000;
+  pending.resolve('fresh reply');
+  await task;
+  const log = bot.logToText(TARGET_CHANNEL);
+  assert.doesNotMatch(log, /old text|delayed question/);
+  assert.match(log, /new text[\s\S]*fresh reply/);
+  assert.equal(bot.channelLogs.get(TARGET_CHANNEL).lastReplyResponse, null);
+});
 
 test('blacklisted users are silently ignored before reactions, commands, logging and API calls', async () => {
   const bot = loadBot();

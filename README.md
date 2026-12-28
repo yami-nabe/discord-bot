@@ -39,6 +39,18 @@ npm run dev
 npm start
 ```
 
+## 개인용 1:1 메시지 봇
+
+1. `.env`에 `MESSAGE_BOT_TOKEN`(봇 토큰), `MESSAGE_BOT_USER_ID`(본인 Discord 사용자 ID)를 설정합니다.
+2. 서버에 본인과 봇만 볼 수 있는 비공개 텍스트 채널을 만들고 `MESSAGE_BOT_JIWOO_CHANNEL_ID`, `MESSAGE_BOT_HARIN_CHANNEL_ID`에 서로 다른 채널 ID를 넣습니다. 하나만 설정해도 됩니다. 이름과 설정은 [bot/messageBotPersona.js](bot/messageBotPersona.js)에서 수정하거나 추가합니다.
+3. Discord에서 Message Content Intent를 켜고 채널 보기와 메시지 전송을 허용합니다. 메시지 관리 권한이 있으면 봇이 `...`도 삭제합니다.
+4. `GEMINI_API_KEY`를 설정하거나, 비워 두고 기존 `VERTEX_JSON` 설정을 사용합니다.
+5. 프로젝트 루트에서 `node bot/messageBot.js`로 실행합니다.
+
+예를 들어 `야`, `뭐해?`, `...`를 각각 전송하면 앞의 두 메시지에 한 번에 답합니다. 공백 없이 마침표 세 개만 보낼 때 요청하며 새 입력이 없으면 건너뜁니다. 답변 생성에 실패하면 `...`로 재시도할 수 있습니다.
+
+실행 중 쌓인 해당 채널의 전체 대화가 매 요청마다 Gemini에 전달됩니다. 기록은 메모리에만 남아 재시작하면 초기화됩니다. 첨부 파일은 처리하지 않으며 모델이 보낸 미디어 설명은 대괄호로 표시합니다.
+
 ## 기본 기능
 
 - `!ping`: 봇이 "Pong!"으로 응답

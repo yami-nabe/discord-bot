@@ -76,7 +76,7 @@ ${logText}
 // logText(대화 기록), userRequest(호출 내용), persona.name/prompt(캐릭터 설정)를 사용할 수 있습니다.
 // 날짜가 필요하면 getCurrentKRDate()를 사용하세요. 어떤 내용도 자동으로 추가하지 않습니다.
 // 빈 메시지 틀만 있는 채널은 프롬프트 작성 전까지 API를 호출하지 않습니다.
-// 변경 후 봇을 재시작하세요. 새 채널은 supa.js의 ALLOWED_CHANNELS에도 추가해야 합니다.
+// 변경 후 봇을 재시작하세요. 새 채널은 supa.js의 CHANNEL_CONTEXT_MINUTES에도 추가해야 합니다.
 const CHANNEL_REPLY_PROMPTS = {
   '1327739713427341343': {
     systemPrompt: `# System - AI's role for this session
