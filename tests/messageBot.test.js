@@ -35,6 +35,98 @@ function setup(request = async () => '[{"body":"응"}]') {
 
 const textOf = turn => turn.parts[0].text;
 
+test('!logcheck에는 실제 대화와 대기 중인 입력만 순서대로 표시한다', async () => {
+  const { post, calls, events } = setup(async () => '[{"body":"응"},{"body":"왜?"}]');
+  await post('!logcheck');
+  assert.match(events.at(-1), /0개/);
+  await post('야');
+  await post('뭐해?');
+  await post('...');
+  await post('잠깐');
+  await post('!logcheck');
+  assert.match(events.at(-1), /5개\n첫 메시지: 나: 야\n마지막 메시지: 나: 잠깐/);
+  assert.ok(events.at(-1).endsWith('나: 야\n나: 뭐해?\n가: 응\n가: 왜?\n나: 잠깐'));
+  assert.equal(calls.length, 1);
+  await post('...');
+  assert.doesNotMatch(JSON.stringify(calls[1]), /!logcheck|전체 로그/);
+});
+
+test('긴 로그는 멘션을 차단한 요약과 전체 파일로 보낸다', async () => {
+  const { post } = setup();
+  const body = '@everyone' + '가'.repeat(1900);
+  await post(body);
+  await post('끝');
+  let report;
+  await post('!logcheck', 'a', { channel: { send: async data => { report = data; } } });
+  assert.ok(report.content.length <= 2000);
+  assert.deepEqual(report.allowedMentions.parse, []);
+  assert.equal(report.files[0].attachment.toString(), `나: ${body}\n나: 끝`);
+});
+
+test('!clear는 해당 채널만 초기화하고 진행 중인 응답 및 대기 요청을 무효화한다', async () => {
+  let resolveOld;
+  const old = new Promise(resolve => { resolveOld = resolve; });
+  const { post, calls, events } = setup(prompt =>
+    textOf(prompt.contents.at(-1)).includes('이전') ? old : '[{"body":"새 답"}]'
+  );
+  await post('다른 채널', 'b');
+  await post('이전');
+  const first = post('...');
+  await post('대기 요청');
+  const second = post('...');
+  await post('전송 전');
+  await post('!clear');
+  await post('!logcheck');
+  assert.match(events.at(-1), /0개/);
+  await post('새 입력');
+  await post('...');
+  assert.equal(events.at(-1), '새 답');
+  resolveOld('[{"body":"늦은 응답"}]');
+  await Promise.all([first, second]);
+  assert.equal(calls.length, 2);
+  assert.ok(!events.includes('늦은 응답'));
+  assert.doesNotMatch(JSON.stringify(calls[1]), /이전|대기 요청|전송 전|!clear/);
+  await post('!logcheck', 'b');
+  assert.match(events.at(-1), /다른 채널/);
+});
+
+test('말풍선 지연 중 초기화하면 남은 메시지를 보내지 않는다', async () => {
+  const sent = [];
+  const channel = {
+    send: async payload => sent.push(payload.content ?? payload),
+    sendTyping: async () => {},
+  };
+  const post = content => handle({ content, channel, channelId: 'a', author: { id: 'owner' } });
+  const handle = createMessageHandler({
+    ownerId: 'owner', personas,
+    request: async () => '[{"body":"하나"},{"body":"둘","delayMs":100}]',
+    wait: () => post('!clear'),
+  });
+  await post('시작');
+  await post('...');
+  await post('!logcheck');
+  assert.equal(sent[0], '하나');
+  assert.ok(!sent.includes('둘'));
+  assert.match(sent.at(-1), /0개/);
+});
+
+test('API 오류 종류만 알리고 실패한 입력도 초기화한다', async t => {
+  t.mock.method(console, 'error', () => {});
+  const { post, calls, events } = setup(async () => {
+    throw Object.assign(new Error('key=비밀'), { httpStatus: 429, apiStatus: 'RESOURCE_EXHAUSTED' });
+  });
+  await post('질문');
+  await post('...');
+  assert.match(events.at(-1), /Gemini API 오류.*429.*RESOURCE_EXHAUSTED.*요청 한도 초과/);
+  assert.doesNotMatch(events.at(-1), /비밀/);
+  await post('!logcheck');
+  assert.match(events.at(-1), /1개/);
+  assert.doesNotMatch(events.at(-1), /RESOURCE_EXHAUSTED/);
+  await post('!clear');
+  await post('...');
+  assert.equal(calls.length, 1);
+});
+
 test('본인과 지정된 채널만 허용하며 정확한 ... 단독 입력에서 한 번 요청한다', async () => {
   const { post, events, calls } = setup();
   await post('무시', 'a', { author: { id: 'other' } });

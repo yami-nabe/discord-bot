@@ -98,6 +98,19 @@ function loadGemini(post, {
   return context.module.exports;
 }
 
+test('Gemini와 Vertex 모두 재시도 후 API 상태, 오류 원인, 응답 중단 사유를 보존한다', async () => {
+  const { sendGeminiRequest, sendVertexRequest } = loadGemini(async (url, body) => {
+    if (!body.contents.length) return { data: { candidates: [{ finishReason: 'SAFETY' }] } };
+    throw Object.assign(new Error('bad request'), {
+      response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } } },
+    });
+  }, { setTimeout: resolve => resolve() });
+  for (const request of [sendGeminiRequest, sendVertexRequest]) {
+    await assert.rejects(request([{}]), { httpStatus: 400, apiStatus: 'INVALID_ARGUMENT', apiReason: 'API_KEY_INVALID' });
+    await assert.rejects(request([]), { apiStatus: 'SAFETY' });
+  }
+});
+
 test('Vertex sends inline image data but redacts it from failed requests', async () => {
   const image = { mimeType: 'image/png', data: 'cHJpdmF0ZQ==' };
   const logs = [];

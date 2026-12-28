@@ -34,12 +34,27 @@ async function withRequestRetry(request, apiName) {
     }
 }
 
+// 호출자가 요청 헤더나 응답 본문을 전달받지 않고도 오류를 구분할 수 있게 합니다.
+function apiRequestError(message, error) {
+    const api = error.response?.data?.error;
+    const wrapped = new Error(message);
+    wrapped.httpStatus = error.response?.status ?? api?.code;
+    wrapped.apiStatus = api?.status ?? error.code ?? error.cause?.code;
+    if (Array.isArray(api?.details)) {
+        wrapped.apiReason = api.details.find(detail => detail?.reason)?.reason;
+    }
+    return wrapped;
+}
+
 function extractReplyText(result) {
     const text = result.data?.candidates?.[0]?.content?.parts
         ?.filter((part) => !part.thought && typeof part.text === 'string')
         .map((part) => part.text).join('');
     if (typeof text !== 'string' || !text.trim()) {
-        throw new Error('응답을 받지 못했습니다.');
+        const error = new Error('응답을 받지 못했습니다.');
+        error.code = result.data?.promptFeedback?.blockReason ||
+            result.data?.candidates?.[0]?.finishReason || 'EMPTY_RESPONSE';
+        throw error;
     }
     return text;
 }
@@ -163,8 +178,7 @@ async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEF
             if (!googleSearch && (status === 429 || status >= 500 || (!error.response && error.request))) {
                 regionIndex = (regionIndex + 1) % VERTEX_REGIONS.length;
             }
-            if (hasMedia) throw new Error('Vertex AI 이미지 요청 실패');
-            throw new Error(`Vertex AI 요청 실패: ${error.message}`);
+            throw apiRequestError(hasMedia ? 'Vertex AI 이미지 요청 실패' : `Vertex AI 요청 실패: ${error.message}`, error);
         }
     };
     // 검색 요청은 이미 일일 한도에서 차감됩니다. 재시도로 추가 검색이 발생하지 않게 합니다.
@@ -213,7 +227,7 @@ async function sendGeminiRequest(chatHistory, generationConfig = {}, systemInstr
             } else {
                 console.error('Gemini AI 요청 중 오류 발생:', error.message);
             }
-            throw new Error(`Gemini AI 요청 실패: ${error.message}`);
+            throw apiRequestError(`Gemini AI 요청 실패: ${error.message}`, error);
         }
     }, 'Gemini AI');
 }
