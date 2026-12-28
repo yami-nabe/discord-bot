@@ -83,20 +83,22 @@ function formatApiError(error) {
 }
 
 function createSession(persona) {
-  return { persona, history: [], pending: [], failed: [], log: [], queue: Promise.resolve(), cleared: false };
+  return { persona, history: [], pending: [], failed: [], log: { count: 0 }, queue: Promise.resolve(), cleared: false };
 }
 
-function logReport(log) {
-  const count = `현재 로그 메시지 수: ${log.length}개`;
-  const payload = { content: count, allowedMentions: { parse: [] } };
-  if (!log.length) return payload;
-  const preview = line => line.length > 400 ? line.slice(0, 400) + '…' : line;
-  payload.content += `\n첫 메시지: ${preview(log[0])}\n마지막 메시지: ${preview(log.at(-1))}`;
-  const transcript = log.join('\n');
-  const full = `${payload.content}\n\n전체 로그\n${transcript}`;
-  if (full.length <= 2000) payload.content = full;
-  else payload.files = [{ attachment: Buffer.from(transcript), name: 'message-log.txt' }];
-  return payload;
+function recordMessage(log, line) {
+  if (!log.count) log.first = line;
+  log.last = line;
+  log.count++;
+}
+
+function logReport({ count, first, last }) {
+  let content = `현재 로그 메시지 수: ${count}개`;
+  if (count) {
+    const preview = line => line.length > 400 ? line.slice(0, 400) + '…' : line;
+    content += `\n첫 메시지: ${preview(first)}\n마지막 메시지: ${preview(last)}`;
+  }
+  return { content, allowedMentions: { parse: [] } };
 }
 
 async function reply(session, channel, batch, request, wait) {
@@ -132,7 +134,7 @@ async function reply(session, channel, batch, request, wait) {
         if (!content.trim()) continue;
         await channel.send({ content, allowedMentions: { parse: [] } });
         if (session.cleared) return;
-        session.log.push(`${session.persona.name}: ${content}`);
+        recordMessage(session.log, `${session.persona.name}: ${content}`);
         sent.push({ body: content, delayMs: chunkDelay });
       }
     }
@@ -169,6 +171,8 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
     const session = sessions.get(message.channelId);
     if (!session) return;
     const command = message.content.trim().toLowerCase();
+    if (!command) return;
+    console.log(`[messageBot][${session.persona.name}][${message.channelId}] 나:`, message.content);
     if (command === '!clear') {
       // 이전 요청의 완료를 기다리지 않고 새 대화를 시작합니다.
       session.cleared = true;
@@ -178,25 +182,13 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
       return;
     }
     if (command === '!logcheck') {
-      const report = logReport(session.log);
-      try {
-        await message.channel.send(report);
-      } catch {
-        if (report.files && !session.cleared) {
-          report.content += '\n전체 로그 첨부에 실패했습니다. 파일 첨부 권한과 용량을 확인해 주세요.';
-          delete report.files;
-          await message.channel.send(report).catch(() => console.error('[messageBot] 로그 요약 전송 실패'));
-        } else {
-          console.error('[messageBot] 로그 전송 실패');
-        }
-      }
+      await message.channel.send(logReport(session.log))
+        .catch(() => console.error('[messageBot] 로그 요약 전송 실패'));
       return;
     }
     if (message.content !== '...') {
-      if (command) {
-        session.pending.push(message.content);
-        session.log.push(`나: ${message.content}`);
-      }
+      session.pending.push(message.content);
+      recordMessage(session.log, `나: ${message.content}`);
       return;
     }
 

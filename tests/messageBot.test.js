@@ -35,7 +35,7 @@ function setup(request = async () => '[{"body":"응"}]') {
 
 const textOf = turn => turn.parts[0].text;
 
-test('!logcheck에는 실제 대화와 대기 중인 입력만 순서대로 표시한다', async () => {
+test('!logcheck는 대기 입력까지 세고 첫 메시지와 마지막 메시지만 표시한다', async () => {
   const { post, calls, events } = setup(async () => '[{"body":"응"},{"body":"왜?"}]');
   await post('!logcheck');
   assert.match(events.at(-1), /0개/);
@@ -44,14 +44,13 @@ test('!logcheck에는 실제 대화와 대기 중인 입력만 순서대로 표�
   await post('...');
   await post('잠깐');
   await post('!logcheck');
-  assert.match(events.at(-1), /5개\n첫 메시지: 나: 야\n마지막 메시지: 나: 잠깐/);
-  assert.ok(events.at(-1).endsWith('나: 야\n나: 뭐해?\n가: 응\n가: 왜?\n나: 잠깐'));
+  assert.equal(events.at(-1), '현재 로그 메시지 수: 5개\n첫 메시지: 나: 야\n마지막 메시지: 나: 잠깐');
   assert.equal(calls.length, 1);
   await post('...');
   assert.doesNotMatch(JSON.stringify(calls[1]), /!logcheck|전체 로그/);
 });
 
-test('긴 로그는 멘션을 차단한 요약과 전체 파일로 보낸다', async () => {
+test('긴 로그도 파일 첨부 없이 멘션을 차단한 요약만 보낸다', async () => {
   const { post } = setup();
   const body = '@everyone' + '가'.repeat(1900);
   await post(body);
@@ -60,7 +59,24 @@ test('긴 로그는 멘션을 차단한 요약과 전체 파일로 보낸다', a
   await post('!logcheck', 'a', { channel: { send: async data => { report = data; } } });
   assert.ok(report.content.length <= 2000);
   assert.deepEqual(report.allowedMentions.parse, []);
-  assert.equal(report.files[0].attachment.toString(), `나: ${body}\n나: 끝`);
+  assert.equal(report.files, undefined);
+  assert.match(report.content, /…\n마지막 메시지: 나: 끝$/);
+});
+
+test('지정 채널에서 본인이 보낸 메시지와 명령어만 콘솔에 기록한다', async t => {
+  const logger = t.mock.method(console, 'log', () => {});
+  const { post } = setup();
+  await post('타인', 'a', { author: { id: 'other' } });
+  await post('봇', 'a', { author: { id: 'owner', bot: true } });
+  await post('다른 채널', 'unknown');
+  await post('안녕');
+  await post('...');
+  await post('!logcheck', 'b');
+  assert.deepEqual(logger.mock.calls.map(call => call.arguments), [
+    ['[messageBot][가][a] 나:', '안녕'],
+    ['[messageBot][가][a] 나:', '...'],
+    ['[messageBot][나][b] 나:', '!logcheck'],
+  ]);
 });
 
 test('!clear는 해당 채널만 초기화하고 진행 중인 응답 및 대기 요청을 무효화한다', async () => {
