@@ -161,6 +161,9 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
   const sessions = new Map();
   for (const persona of personas) {
     if (!persona.channelId) continue;
+    if (typeof persona.channelId !== 'string') {
+      throw new Error(`${persona.name}의 channelId를 따옴표로 감싼 문자열로 입력하세요.`);
+    }
     if (sessions.has(persona.channelId)) throw new Error(`중복된 캐릭터 채널: ${persona.channelId}`);
     sessions.set(persona.channelId, createSession(persona));
   }

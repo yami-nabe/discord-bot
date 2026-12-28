@@ -2,7 +2,7 @@
 // 캐릭터를 추가할 때는 전용 채널 ID와 name, prompt를 함께 지정하세요.
 const PERSONAS = [
   {
-    channelId: 1587154460877262949,
+    channelId: '1587154460877262949',
     name: 'Phoenix',
     prompt: `- Name: Phoenix Reffaella (피닉스 레파엘라)
 - Affiliation: Krampus Compliance Authority (크람푸스의 검은 가지)

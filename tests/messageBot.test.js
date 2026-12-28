@@ -244,5 +244,6 @@ test('긴 답변 도중 Discord 전송이 실패하면 실제로 전송된 부�
 test('사용자나 채널 설정이 없거나 중복된 경우 시작하지 않는다', () => {
   assert.throws(() => createMessageHandler({ personas }), /USER_ID/);
   assert.throws(() => createMessageHandler({ ownerId: '1', personas: [] }), /채널/);
+  assert.throws(() => createMessageHandler({ ownerId: '1', personas: [{ name: '가', channelId: 123 }] }), /channelId.*문자열/);
   assert.throws(() => createMessageHandler({ ownerId: '1', personas: [personas[0], personas[0]] }), /중복/);
 });
