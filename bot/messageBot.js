@@ -2,8 +2,10 @@ require('dotenv/config');
 
 const { setTimeout: sleep } = require('node:timers/promises');
 const { readPersonaImage } = require('../utils/supaImage');
+const { recordMessage, reloadLog } = require('../utils/messageBotLog');
 const { PERSONAS } = require('./messageBotPersona');
-const { buildReplyPrompt, turn, userTurn } = require('./prompts/messageBot-prompts');
+const { buildReplyPrompt } = require('./prompts/messageBot-prompts');
+const COMMANDS = new Set(['!clear', '!logcheck', '!reload']);
 
 // 문자열 안의 괄호나 이스케이프된 따옴표는 경계로 취급하지 않습니다.
 function* jsonFragments(text, open, close) {
@@ -89,12 +91,6 @@ function createSession(persona) {
   };
 }
 
-function recordMessage(log, line) {
-  if (!log.count) log.first = line;
-  log.last = line;
-  log.count++;
-}
-
 function logReport({ count, first, last }) {
   let content = `현재 로그 메시지 수: ${count}개`;
   if (count) {
@@ -114,6 +110,11 @@ async function reply(session, channel, batch, request, wait) {
   let stage = 'request';
   try {
     const prompt = buildReplyPrompt(session.persona, session.history, messages);
+    // 반응 권한이 없거나 대상이 삭제돼도 요청은 그대로 진행합니다.
+    const lastId = messages.at(-1).id;
+    if (lastId) {
+      channel.messages.react(lastId, '✅').catch(() => console.warn('[messageBot] 체크 반응 실패'));
+    }
     const response = await request(prompt);
     if (session.cleared) return;
     stage = 'parse';
@@ -135,10 +136,11 @@ async function reply(session, channel, batch, request, wait) {
         const chunkDelay = offset === 0 ? delayMs : 0;
         offset = end;
         if (!content.trim()) continue;
-        await channel.send({ content, allowedMentions: { parse: [] } });
+        const result = await channel.send({ content, allowedMentions: { parse: [] } });
         if (session.cleared) return;
-        recordMessage(session.log, `${session.persona.name}: ${content}`);
-        sent.push({ body: content, delayMs: chunkDelay });
+        const entry = { id: result?.id, role: 'model', text: content, delayMs: chunkDelay };
+        recordMessage(session, entry);
+        sent.push(entry);
       }
     }
   } catch (error) {
@@ -155,7 +157,7 @@ async function reply(session, channel, batch, request, wait) {
   }
   if (session.cleared) return;
   if (sent.length) {
-    session.history.push(userTurn(messages), turn('model', JSON.stringify(sent)));
+    session.history = session.history.concat(messages, sent);
   }
 }
 
@@ -182,6 +184,9 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
     const command = hasAttachment ? '' : text.trim().toLowerCase();
     const label = hasAttachment ? `${text} [이미지]`.trim() : text;
     console.log(`[messageBot][${session.persona.name}][${message.channelId}] 나:`, label);
+    if (message.deletable && (COMMANDS.has(command) || (!hasAttachment && text === '...'))) {
+      message.delete().catch(() => console.warn('[messageBot] 명령어 삭제 실패'));
+    }
     if (command === '!clear') {
       // 이전 요청의 완료를 기다리지 않고 새 대화를 시작합니다.
       session.cleared = true;
@@ -198,6 +203,24 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
       return;
     }
     const batch = session.pending;
+    if (command === '!reload') {
+      // 기존 입력과 답변이 끝난 뒤 동기화하고, 이후 입력은 동기화 뒤에 처리합니다.
+      session.receiving = session.receiving.then(async () => {
+        await session.queue;
+        if (session.cleared) return;
+        let notice;
+        try {
+          await reloadLog(session, message.channel, batch, download);
+          notice = `이 채널의 대화 기록을 갱신했습니다. 현재 메시지 수: ${session.log.count}개`;
+        } catch {
+          notice = '기록을 불러오지 못해 기존 로그를 유지했습니다. 메시지 기록 보기 권한과 첨부 파일을 확인해 주세요.';
+        }
+        if (!session.cleared) {
+          await message.channel.send(notice).catch(() => console.error('[messageBot] 갱신 안내 전송 실패'));
+        }
+      });
+      return session.receiving;
+    }
     if (hasAttachment || text !== '...') {
       // 이미지 다운로드가 끝나기 전에 다음 메시지가 와도 입력 순서를 유지합니다.
       session.receiving = session.receiving.then(async () => {
@@ -208,15 +231,18 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
           await message.channel.send(error).catch(() => console.error('[messageBot] 첨부 오류 안내 전송 실패'));
           return;
         }
-        batch.push({ text, image });
-        recordMessage(session.log, `나: ${label}`);
+        const entry = {
+          id: message.id, role: 'user', text, image,
+          attachmentId: message.attachments?.keys().next().value,
+        };
+        batch.push(entry);
+        recordMessage(session, entry);
       });
       return session.receiving;
     }
 
     // 첫 await 전에 묶음을 확정해야 삭제/생성 중 도착한 메시지가 섞이지 않습니다.
     session.pending = [];
-    if (message.deletable) message.delete().catch(() => {});
     await session.receiving;
     if (session.cleared) return;
     if (!batch.length && !session.failed.length) return;

@@ -30,14 +30,32 @@ function userTurn(messages, prefix = '') {
   return { role: 'user', parts: [{ text: prefix + JSON.stringify(entries) }, ...images] };
 }
 
+// 삭제로 같은 역할이 연속되면 한 턴으로 묶고, Discord ID는 모델에 전달하지 않습니다.
+function historyTurns(history) {
+  const turns = [];
+  for (let start = 0; start < history.length;) {
+    const { role } = history[start];
+    let end = start + 1;
+    while (end < history.length && history[end].role === role) end++;
+    const group = history.slice(start, end);
+    if (role === 'user') turns.push(userTurn(group));
+    else turns.push(turn('model', JSON.stringify(group.map(({ text, delayMs }) => ({ body: text, delayMs })))));
+    start = end;
+  }
+  return turns;
+}
+
 function buildReplyPrompt(persona, history, messages) {
   const now = new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' });
+  const turns = historyTurns(history);
+  if (turns[0]?.role !== 'model') {
+    turns.unshift(turn('model', "I'll reply in character in the language of the profile. Please provide the conversation."));
+  }
   return {
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [
       turn('user', `## Your persona: ${persona.name}\n${persona.prompt}`),
-      turn('model', "I'll reply in character in the language of the profile. Please provide the conversation."),
-      ...history,
+      ...turns,
       userTurn(messages, `Now reply as ${persona.name}. Current time in Korea: ${now}.
 Infer your mood from the conversation and relationship. Output only a JSON array of message objects.
 Latest messages to answer:
@@ -46,4 +64,4 @@ Latest messages to answer:
   };
 }
 
-module.exports = { buildReplyPrompt, turn, userTurn };
+module.exports = { buildReplyPrompt };
