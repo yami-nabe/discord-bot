@@ -7,11 +7,11 @@ const personas = [
   { channelId: 'b', name: '나', prompt: '두 번째 프로필' },
 ];
 
-function setup(request = async () => '[{"body":"응"}]') {
+function setup(request = async () => '[{"body":"응"}]', download) {
   const events = [];
   const calls = [];
   const handle = createMessageHandler({
-    ownerId: 'owner', personas,
+    ownerId: 'owner', personas, download,
     request: prompt => {
       calls.push(prompt);
       return request(prompt);
@@ -34,6 +34,111 @@ function setup(request = async () => '[{"body":"응"}]') {
 }
 
 const textOf = turn => turn.parts[0].text;
+
+function photo(name = 'photo.png') {
+  return { attachments: new Map([['1', {
+    url: `https://cdn.discordapp.com/${name}?signature=private`, name, size: 12,
+  }]]) };
+}
+
+test('API 키가 있어도 메시지 봇은 Vertex AI만 사용한다', async t => {
+  const api = require('../utils/geminiRequest');
+  const key = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'unused';
+  t.after(() => {
+    if (key === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = key;
+  });
+  const direct = t.mock.method(api, 'sendGeminiRequest', async () => '[]');
+  const vertex = t.mock.method(api, 'sendVertexRequest', async () => '[{"body":"확인"}]');
+  const handle = createMessageHandler({ ownerId: 'owner', personas });
+  const message = { author: { id: 'owner' }, channelId: 'a', channel: { send: async () => {} } };
+  await handle({ ...message, content: '안녕' });
+  await handle({ ...message, content: '...' });
+  assert.equal(direct.mock.callCount(), 0);
+  assert.equal(vertex.mock.callCount(), 1);
+  const [, config, model, instruction] = vertex.mock.calls[0].arguments;
+  assert.equal(model, 'gemini-4-neon');
+  assert.equal(config.responseMimeType, 'application/json');
+  assert.match(instruction.parts[0].text, /delayMs/);
+});
+
+test('사진 단독 메시지와 캡션을 순서대로 보관하고 이후 턴에도 원래 위치에서 재사용한다', async t => {
+  const logger = t.mock.method(console, 'log', () => {});
+  let downloads = 0;
+  const { post, events, calls } = setup(undefined, async () => ({ data: Buffer.from('photo' + ++downloads) }));
+  await post('', 'a', photo());
+  await post('그리고');
+  await post('이건 어때?', 'a', photo('other.jpg'));
+  await post('!logcheck');
+  assert.match(events.at(-1), /3개\n첫 메시지: 나: \[이미지\]\n마지막 메시지: 나: 이건 어때\? \[이미지\]/);
+  assert.equal(calls.length, 0);
+  await post('...');
+  const first = calls[0].contents.at(-1);
+  const entries = [{ text: '', image: 1 }, '그리고', { text: '이건 어때?', image: 2 }];
+  assert.ok(textOf(first).endsWith(JSON.stringify(entries)));
+  assert.deepEqual(first.parts.slice(1), [
+    { inlineData: { mimeType: 'image/png', data: Buffer.from('photo1').toString('base64') } },
+    { inlineData: { mimeType: 'image/jpeg', data: Buffer.from('photo2').toString('base64') } },
+  ]);
+  await post('첫 사진 기억나?');
+  await post('...');
+  const history = calls[1].contents[2];
+  assert.deepEqual(JSON.parse(textOf(history)), entries);
+  assert.deepEqual(history.parts.slice(1), first.parts.slice(1));
+  assert.equal(calls[1].contents.at(-1).parts.length, 1);
+  assert.equal(downloads, 2);
+  assert.doesNotMatch(JSON.stringify(calls), /signature|photo\.png|other\.jpg/);
+  assert.doesNotMatch(JSON.stringify(logger.mock.calls.map(c => c.arguments)), /signature|cGhvdG8/);
+  await post('다른 대화', 'b');
+  await post('...', 'b');
+  await post('!clear');
+  await post('초기화 후');
+  await post('...');
+  assert.doesNotMatch(JSON.stringify(calls.slice(2)), /inlineData/);
+});
+
+test('다운로드 중 도착한 전송 신호는 해당 사진까지만 포함하고 초기화는 즉시 적용한다', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const { post, calls } = setup(undefined, () => pending);
+  const image = post('사진', 'a', photo());
+  const trigger = post('...');
+  const next = post('다음 입력');
+  const other = post('', 'b', photo());
+  const cancelled = post('...', 'b');
+  await post('!clear', 'b');
+  assert.equal(calls.length, 0);
+  finish({ data: Buffer.from('image') });
+  await Promise.all([image, trigger, next, other, cancelled]);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].contents.at(-1).parts[1].inlineData);
+  assert.doesNotMatch(JSON.stringify(calls[0]), /다음 입력/);
+  await post('...');
+  assert.match(textOf(calls[1].contents.at(-1)), /다음 입력/);
+});
+
+test('첨부 오류는 기록하지 않고 Vertex 오류로 재시도할 때는 사진을 유지한다', async t => {
+  t.mock.method(console, 'error', () => {});
+  let attempts = 0;
+  let downloads = 0;
+  const { post, calls, events } = setup(async () => {
+    if (++attempts === 1) throw new Error('failure');
+    return '[{"body":"응"}]';
+  }, async () => ({ data: Buffer.from(String(++downloads)) }));
+  await post('지원 안 됨', 'a', photo('bad.txt'));
+  assert.match(events.at(-1), /이미지 파일/);
+  await post('...');
+  assert.equal(calls.length, 0);
+  await post('!logcheck');
+  assert.match(events.at(-1), /0개/);
+  await post('', 'a', photo());
+  await post('...');
+  await post('...');
+  assert.equal(downloads, 1);
+  assert.deepEqual(calls[0].contents.at(-1).parts[1], calls[1].contents.at(-1).parts[1]);
+  assert.equal(calls[1].contents.length, 3);
+});
 
 test('!logcheck는 대기 입력까지 세고 첫 메시지와 마지막 메시지만 표시한다', async () => {
   const { post, calls, events } = setup(async () => '[{"body":"응"},{"body":"왜?"}]');
@@ -133,7 +238,7 @@ test('API 오류 종류만 알리고 실패한 입력도 초기화한다', async
   });
   await post('질문');
   await post('...');
-  assert.match(events.at(-1), /Gemini API 오류.*429.*RESOURCE_EXHAUSTED.*요청 한도 초과/);
+  assert.match(events.at(-1), /Vertex AI API 오류.*429.*RESOURCE_EXHAUSTED.*요청 한도 초과/);
   assert.doesNotMatch(events.at(-1), /비밀/);
   await post('!logcheck');
   assert.match(events.at(-1), /1개/);

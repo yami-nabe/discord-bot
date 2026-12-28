@@ -1,8 +1,9 @@
 require('dotenv/config');
 
 const { setTimeout: sleep } = require('node:timers/promises');
+const { readPersonaImage } = require('../utils/supaImage');
 const { PERSONAS } = require('./messageBotPersona');
-const { buildReplyPrompt, turn } = require('./prompts/messageBot-prompts');
+const { buildReplyPrompt, turn, userTurn } = require('./prompts/messageBot-prompts');
 
 // 문자열 안의 괄호나 이스케이프된 따옴표는 경계로 취급하지 않습니다.
 function* jsonFragments(text, open, close) {
@@ -59,9 +60,8 @@ function parseReply(text) {
 }
 
 async function requestReply({ contents, systemInstruction }) {
-  const { sendGeminiRequest, sendVertexRequest } = require('../utils/geminiRequest');
+  const { sendVertexRequest } = require('../utils/geminiRequest');
   const config = { responseMimeType: 'application/json' };
-  if (process.env.GEMINI_API_KEY) return sendGeminiRequest(contents, config, systemInstruction);
   return sendVertexRequest(contents, config, 'gemini-4-neon', systemInstruction);
 }
 
@@ -79,11 +79,14 @@ function formatApiError(error) {
   const codes = [type, error.apiReason].filter(code => typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code));
   if (Number.isInteger(status)) codes.unshift(`HTTP ${status}`);
   const description = descriptions[status] ?? descriptions[type];
-  return `Gemini API 오류 · ${codes.join(' / ') || '원인 미상'}${description ? ` (${description})` : ''}`;
+  return `Vertex AI API 오류 · ${codes.join(' / ') || '원인 미상'}${description ? ` (${description})` : ''}`;
 }
 
 function createSession(persona) {
-  return { persona, history: [], pending: [], failed: [], log: { count: 0 }, queue: Promise.resolve(), cleared: false };
+  return {
+    persona, history: [], pending: [], failed: [], log: { count: 0 },
+    receiving: Promise.resolve(), queue: Promise.resolve(), cleared: false,
+  };
 }
 
 function recordMessage(log, line) {
@@ -142,7 +145,7 @@ async function reply(session, channel, batch, request, wait) {
     if (session.cleared) return;
     let notice = sent.length ? '답변 일부를 전송하지 못했습니다.' : 'Discord 전송 실패';
     if (stage === 'request') notice = formatApiError(error);
-    if (stage === 'parse') notice = 'Gemini 응답 형식 오류';
+    if (stage === 'parse') notice = 'Vertex AI 응답 형식 오류';
     console.error('[messageBot]', notice);
     if (!sent.length) {
       session.failed = messages;
@@ -152,11 +155,11 @@ async function reply(session, channel, batch, request, wait) {
   }
   if (session.cleared) return;
   if (sent.length) {
-    session.history.push(turn('user', JSON.stringify(messages)), turn('model', JSON.stringify(sent)));
+    session.history.push(userTurn(messages), turn('model', JSON.stringify(sent)));
   }
 }
 
-function createMessageHandler({ ownerId, personas = PERSONAS, request = requestReply, wait = sleep }) {
+function createMessageHandler({ ownerId, personas = PERSONAS, request = requestReply, wait = sleep, download }) {
   if (!ownerId) throw new Error('MESSAGE_BOT_USER_ID를 설정하세요.');
   const sessions = new Map();
   for (const persona of personas) {
@@ -173,9 +176,12 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
     if (message.author.bot || message.author.id !== ownerId) return;
     const session = sessions.get(message.channelId);
     if (!session) return;
-    const command = message.content.trim().toLowerCase();
-    if (!command) return;
-    console.log(`[messageBot][${session.persona.name}][${message.channelId}] 나:`, message.content);
+    const hasAttachment = Boolean(message.attachments?.size);
+    const text = message.content;
+    if (!text.trim() && !hasAttachment) return;
+    const command = hasAttachment ? '' : text.trim().toLowerCase();
+    const label = hasAttachment ? `${text} [이미지]`.trim() : text;
+    console.log(`[messageBot][${session.persona.name}][${message.channelId}] 나:`, label);
     if (command === '!clear') {
       // 이전 요청의 완료를 기다리지 않고 새 대화를 시작합니다.
       session.cleared = true;
@@ -185,20 +191,34 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
       return;
     }
     if (command === '!logcheck') {
+      await session.receiving;
+      if (session.cleared) return;
       await message.channel.send(logReport(session.log))
         .catch(() => console.error('[messageBot] 로그 요약 전송 실패'));
       return;
     }
-    if (message.content !== '...') {
-      session.pending.push(message.content);
-      recordMessage(session.log, `나: ${message.content}`);
-      return;
+    const batch = session.pending;
+    if (hasAttachment || text !== '...') {
+      // 이미지 다운로드가 끝나기 전에 다음 메시지가 와도 입력 순서를 유지합니다.
+      session.receiving = session.receiving.then(async () => {
+        if (session.cleared) return;
+        const { image, error } = hasAttachment ? await readPersonaImage(message.attachments, download) : {};
+        if (session.cleared) return;
+        if (error) {
+          await message.channel.send(error).catch(() => console.error('[messageBot] 첨부 오류 안내 전송 실패'));
+          return;
+        }
+        batch.push({ text, image });
+        recordMessage(session.log, `나: ${label}`);
+      });
+      return session.receiving;
     }
 
     // 첫 await 전에 묶음을 확정해야 삭제/생성 중 도착한 메시지가 섞이지 않습니다.
-    const batch = session.pending;
     session.pending = [];
     if (message.deletable) message.delete().catch(() => {});
+    await session.receiving;
+    if (session.cleared) return;
     if (!batch.length && !session.failed.length) return;
     session.queue = session.queue.then(() => reply(session, message.channel, batch, request, wait));
     return session.queue;
@@ -207,9 +227,9 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
 
 async function start() {
   const { Client, Events, GatewayIntentBits } = require('discord.js');
-  const { MESSAGE_BOT_TOKEN, MESSAGE_BOT_USER_ID, GEMINI_API_KEY, VERTEX_JSON } = process.env;
+  const { MESSAGE_BOT_TOKEN, MESSAGE_BOT_USER_ID, VERTEX_JSON } = process.env;
   if (!MESSAGE_BOT_TOKEN) throw new Error('MESSAGE_BOT_TOKEN을 설정하세요.');
-  if (!GEMINI_API_KEY && !VERTEX_JSON) throw new Error('GEMINI_API_KEY 또는 VERTEX_JSON을 설정하세요.');
+  if (!VERTEX_JSON) throw new Error('Vertex AI 사용을 위해 VERTEX_JSON을 설정하세요.');
   const handleMessage = createMessageHandler({ ownerId: MESSAGE_BOT_USER_ID });
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],

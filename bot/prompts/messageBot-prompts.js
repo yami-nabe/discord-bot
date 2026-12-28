@@ -4,6 +4,7 @@ Follow the relationship, mood and recent events. In a mutually flirtatious adult
 Use the language of the persona for all bodies and media descriptions. If unclear, use the dominant language of the recent conversation. Avoid mixing languages unless natural to the character. Avoid referring to yourself by name unless habitual. In Korean, omit pronouns where natural.
 
 Each user array contains separate messages in chronological order. Answer the latest batch as a whole.
+An entry with "text" and "image" has a photo attached. Its image number refers to the images following that array, starting at 1 in each turn. An empty caption means the photo was sent on its own. Use earlier photos when relevant.
 Return ONLY a valid JSON array. No markdown or explanation. Each object has a string "body", a numeric "delayMs" and optionally "media" with a short text "description" of what is shared. Media is displayed as text. Use English keys.
 Write line breaks inside JSON strings as \n (one backslash followed by n), never raw or double escaped.
 Choose the number and length of bubbles based on personality and emotion. Keep a long story or explanation in one bubble with line breaks when appropriate.
@@ -18,6 +19,17 @@ function turn(role, text) {
   return { role, parts: [{ text }] };
 }
 
+// 본문에는 첨부 순번만 표시하고 실제 이미지는 해당 턴의 inlineData로 유지합니다.
+function userTurn(messages, prefix = '') {
+  const images = [];
+  const entries = messages.map(({ text, image }) => {
+    if (!image) return text;
+    images.push({ inlineData: image });
+    return { text, image: images.length };
+  });
+  return { role: 'user', parts: [{ text: prefix + JSON.stringify(entries) }, ...images] };
+}
+
 function buildReplyPrompt(persona, history, messages) {
   const now = new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' });
   return {
@@ -26,12 +38,12 @@ function buildReplyPrompt(persona, history, messages) {
       turn('user', `## Your persona: ${persona.name}\n${persona.prompt}`),
       turn('model', "I'll reply in character in the language of the profile. Please provide the conversation."),
       ...history,
-      turn('user', `Now reply as ${persona.name}. Current time in Korea: ${now}.
+      userTurn(messages, `Now reply as ${persona.name}. Current time in Korea: ${now}.
 Infer your mood from the conversation and relationship. Output only a JSON array of message objects.
 Latest messages to answer:
-${JSON.stringify(messages)}`),
+`),
     ],
   };
 }
 
-module.exports = { buildReplyPrompt, turn };
+module.exports = { buildReplyPrompt, turn, userTurn };
