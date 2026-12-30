@@ -97,6 +97,33 @@ const defaultGenerationConfig = {
     temperature: 0.7,
 };
 
+function vertexModelUrl(region, model) {
+    let hostname = `${region}-aiplatform.googleapis.com`;
+    if (region === 'global') hostname = 'aiplatform.googleapis.com';
+    if (region === 'us' || region === 'eu') hostname = `aiplatform.${region}.rep.googleapis.com`;
+    return `https://${hostname}/v1/projects/${VERTEX_JSON.project_id}/locations/${region}/publishers/google/models/${model}`;
+}
+
+// 다음 답변과 같은 모델의 서버 토크나이저를 사용하되 답변용 리전 순번은 소비하지 않습니다.
+async function countVertexTokens({ contents, systemInstruction }, model, generationConfig = {}) {
+    if (!VERTEX_JSON) throw new Error('Vertex AI 사용에는 VERTEX_JSON 설정이 필요합니다.');
+    const region = VERTEX_REGIONS[Math.floor(nextVertexRequestSlot / REQUESTS_PER_VERTEX_REGION)];
+    try {
+        const token = await getAccessToken(VERTEX_JSON.client_email, VERTEX_JSON.private_key);
+        const { data } = await axios.post(
+            `${vertexModelUrl(region, model)}:countTokens`,
+            { contents, systemInstruction, generationConfig: { ...defaultGenerationConfig, ...generationConfig } },
+            { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+        );
+        if (!Number.isSafeInteger(data?.totalTokens) || data.totalTokens < 0) {
+            throw new Error('토큰 수가 반환되지 않았습니다.');
+        }
+        return data.totalTokens;
+    } catch (error) {
+        throw apiRequestError('Vertex AI 토큰 계산 실패', error);
+    }
+}
+
 /**
  * Vertex AI에 요청을 보내는 범용 함수
  * @param {Array} chatHistory - 채팅 히스토리 배열 (role과 parts를 포함한 객체들)
@@ -118,14 +145,6 @@ async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEF
 
     const request = async () => {
         const region = VERTEX_REGIONS[regionIndex];
-        let hostname;
-        if (region === 'global') {
-            hostname = 'aiplatform.googleapis.com';
-        } else if (region === 'us' || region === 'eu') {
-            hostname = `aiplatform.${region}.rep.googleapis.com`;
-        } else {
-            hostname = `${region}-aiplatform.googleapis.com`;
-        }
 
         try {
             // 액세스 토큰 가져오기
@@ -136,7 +155,7 @@ async function sendVertexRequest(chatHistory, generationConfig = {}, model = DEF
 
             // Vertex AI에 POST 리퀘스트 보내기
             const result = await axios.post(
-                `https://${hostname}/v1/projects/${VERTEX_JSON.project_id}/locations/${region}/publishers/google/models/${model}:generateContent`,
+                `${vertexModelUrl(region, model)}:generateContent`,
                 {
                     contents: chatHistory,
                     ...(systemInstruction ? { systemInstruction } : {}),
@@ -255,6 +274,7 @@ async function sendAIRequest(chatHistory, generationConfig = {}, preferredAPI = 
 }
 
 module.exports = {
+    countVertexTokens,
     sendVertexRequest,
     sendGeminiRequest,
     sendAIRequest,

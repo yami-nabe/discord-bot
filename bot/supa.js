@@ -2,7 +2,7 @@ require('dotenv/config');
 
 // 무시할 디스코드 사용자 ID를 문자열로 한 줄에 하나씩 추가하세요.
 const BLACKLISTED_USER_IDS = new Set([
-  '1129795205592264765',
+  
 ]);
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';

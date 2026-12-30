@@ -7,11 +7,11 @@ const personas = [
   { channelId: 'b', name: '나', prompt: '두 번째 프로필' },
 ];
 
-function setup(request = async () => '[{"body":"응"}]', download) {
+function setup(request = async () => '[{"body":"응"}]', download, countTokens = async () => 1234) {
   const events = [];
   const calls = [];
   const handle = createMessageHandler({
-    ownerId: 'owner', personas, download,
+    ownerId: 'owner', personas, download, countTokens,
     request: prompt => {
       calls.push(prompt);
       return request(prompt);
@@ -51,9 +51,11 @@ test('API 키가 있어도 메시지 봇은 Vertex AI만 사용한다', async t 
   });
   const direct = t.mock.method(api, 'sendGeminiRequest', async () => '[]');
   const vertex = t.mock.method(api, 'sendVertexRequest', async () => '[{"body":"확인"}]');
+  const counter = t.mock.method(api, 'countVertexTokens', async () => 1234);
   const handle = createMessageHandler({ ownerId: 'owner', personas });
   const message = { author: { id: 'owner' }, channelId: 'a', channel: { send: async () => {} } };
   await handle({ ...message, content: '안녕' });
+  await handle({ ...message, content: '!logcheck' });
   await handle({ ...message, content: '...' });
   assert.equal(direct.mock.callCount(), 0);
   assert.equal(vertex.mock.callCount(), 1);
@@ -61,6 +63,11 @@ test('API 키가 있어도 메시지 봇은 Vertex AI만 사용한다', async t 
   assert.equal(model, 'gemini-4-neon');
   assert.equal(config.responseMimeType, 'application/json');
   assert.match(instruction.parts[0].text, /delayMs/);
+  const [prompt, tokenModel, tokenConfig] = counter.mock.calls[0].arguments;
+  assert.equal(tokenModel, model);
+  assert.deepEqual(tokenConfig, config);
+  assert.deepEqual(prompt.systemInstruction, instruction);
+  assert.match(textOf(prompt.contents.at(-1)), /안녕/);
 });
 
 test('사진 단독 메시지와 캡션을 순서대로 보관하고 이후 턴에도 원래 위치에서 재사용한다', async t => {
@@ -149,10 +156,64 @@ test('!logcheck는 대기 입력까지 세고 첫 메시지와 마지막 메시�
   await post('...');
   await post('잠깐');
   await post('!logcheck');
-  assert.equal(events.at(-1), '현재 로그 메시지 수: 5개\n첫 메시지: 나: 야\n마지막 메시지: 나: 잠깐');
+  assert.equal(events.at(-1), '```\n현재 로그 메시지 수: 5개\n첫 메시지: 나: 야\n마지막 메시지: 나: 잠깐\n현재 입력 토큰 수: 1,234개\n```');
   assert.equal(calls.length, 1);
   await post('...');
   assert.doesNotMatch(JSON.stringify(calls[1]), /!logcheck|전체 로그/);
+});
+
+test('토큰 조회에 페르소나, 이전 사진과 답변, 재시도할 입력, 현재 입력을 한 번씩 포함한다', async t => {
+  t.mock.method(console, 'error', () => {});
+  let prompt, attempts = 0;
+  const { post, calls } = setup(async () => {
+    if (++attempts === 2) throw new Error('test');
+    return '[{"body":"사진 답변"}]';
+  }, async () => ({ data: Buffer.from('photo') }), async input => { prompt = input; return 512; });
+  await post('사진 설명', 'a', photo());
+  await post('...');
+  await post('재시도할 내용');
+  await post('...');
+  await post('추가 입력');
+  await post('!logcheck');
+  assert.equal(calls.length, 2);
+  assert.match(textOf(prompt.contents[0]), /첫 번째 프로필/);
+  assert.equal(prompt.contents[2].parts[1].inlineData.data, Buffer.from('photo').toString('base64'));
+  assert.match(textOf(prompt.contents[3]), /사진 답변/);
+  assert.ok(textOf(prompt.contents[4]).endsWith('["재시도할 내용","추가 입력"]'));
+  assert.doesNotMatch(JSON.stringify(prompt), /!logcheck/);
+  await post('...');
+  assert.ok(textOf(calls[2].contents.at(-1)).endsWith('["재시도할 내용","추가 입력"]'));
+});
+
+test('토큰 조회 실패 시 코드 블록을 유지하고 오류 본문 대신 종류만 보낸다', async () => {
+  const { post, events } = setup(undefined, undefined, async () => {
+    throw Object.assign(new Error('비밀'), { httpStatus: 403 });
+  });
+  await post('내용 ``` 코드');
+  await post('!logcheck');
+  const report = events.at(-1);
+  assert.equal(report.match(/```/g).length, 2);
+  assert.match(report, /첫 메시지: 나: 내용/);
+  assert.match(report, /현재 입력 토큰 수: 조회 실패.*403/);
+  assert.doesNotMatch(report, /비밀/);
+});
+
+test('토큰 조회 중에 새 입력을 받으며 초기화된 채널에 이전 조회 결과를 보내지 않는다', async () => {
+  let complete, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const { post, events } = setup(undefined, undefined, () => new Promise(resolve => {
+    complete = resolve;
+    started();
+  }));
+  await post('이전 입력');
+  const report = post('!logcheck');
+  await ready;
+  await post('새 입력');
+  await post('!clear');
+  complete(777);
+  await report;
+  assert.match(events.at(-1), /초기화/);
+  assert.doesNotMatch(events.join(' '), /777|이전 입력/);
 });
 
 test('긴 로그도 파일 첨부 없이 멘션을 차단한 요약만 보낸다', async () => {
@@ -165,7 +226,7 @@ test('긴 로그도 파일 첨부 없이 멘션을 차단한 요약만 보낸다
   assert.ok(report.content.length <= 2000);
   assert.deepEqual(report.allowedMentions.parse, []);
   assert.equal(report.files, undefined);
-  assert.match(report.content, /…\n마지막 메시지: 나: 끝$/);
+  assert.match(report.content, /…\n마지막 메시지: 나: 끝\n현재 입력 토큰 수:/);
 });
 
 test('지정 채널에서 본인이 보낸 메시지와 명령어만 콘솔에 기록한다', async t => {
@@ -220,6 +281,7 @@ test('말풍선 지연 중 초기화하면 남은 메시지를 보내지 않는�
   const post = content => handle({ content, channel, channelId: 'a', author: { id: 'owner' } });
   const handle = createMessageHandler({
     ownerId: 'owner', personas,
+    countTokens: async () => 100,
     request: async () => '[{"body":"하나"},{"body":"둘","delayMs":100}]',
     wait: () => post('!clear'),
   });

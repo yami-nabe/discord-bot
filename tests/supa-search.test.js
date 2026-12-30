@@ -98,6 +98,32 @@ function loadGemini(post, {
   return context.module.exports;
 }
 
+test('Vertex countTokens uses the requested model, system instruction and multimodal input', async () => {
+  const calls = [];
+  const { countVertexTokens } = loadGemini(async (url, body, options) => {
+    calls.push({ url, body, options });
+    return { data: { totalTokens: 2456 } };
+  });
+  const prompt = {
+    contents: [{ role: 'user', parts: [{ text: '질문' }, { inlineData: { mimeType: 'image/png', data: 'YWJj' } }] }],
+    systemInstruction: { parts: [{ text: '지침' }] },
+  };
+  assert.equal(await countVertexTokens(prompt, 'gemini-4-neon', { responseMimeType: 'application/json' }), 2456);
+  assert.equal(calls.length, 1);
+  const { url, body, options } = calls[0];
+  assert.match(url, /\/publishers\/google\/models\/gemini-4-neon:countTokens$/);
+  assert.equal(options.headers.Authorization, 'Bearer test-token');
+  assert.deepEqual(body.contents, prompt.contents);
+  assert.deepEqual(body.systemInstruction, prompt.systemInstruction);
+  assert.equal(body.generationConfig.responseMimeType, 'application/json');
+  assert.equal(body.safetySettings, undefined);
+});
+
+test('Vertex countTokens rejects missing counts without exposing request data', async () => {
+  const { countVertexTokens } = loadGemini(async () => ({ data: {} }));
+  await assert.rejects(countVertexTokens({ contents: [] }, 'gemini-4-neon'), /토큰 계산 실패/);
+});
+
 test('Gemini와 Vertex 모두 재시도 후 API 상태, 오류 원인, 응답 중단 사유를 보존한다', async () => {
   const { sendGeminiRequest, sendVertexRequest } = loadGemini(async (url, body) => {
     if (!body.contents.length) return { data: { candidates: [{ finishReason: 'SAFETY' }] } };

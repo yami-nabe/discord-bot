@@ -6,6 +6,8 @@ const { recordMessage, reloadLog } = require('../utils/messageBotLog');
 const { PERSONAS } = require('./messageBotPersona');
 const { buildReplyPrompt } = require('./prompts/messageBot-prompts');
 const COMMANDS = new Set(['!clear', '!logcheck', '!reload']);
+const MESSAGE_MODEL = 'gemini-4-neon';
+const GENERATION_CONFIG = { responseMimeType: 'application/json' };
 
 // 문자열 안의 괄호나 이스케이프된 따옴표는 경계로 취급하지 않습니다.
 function* jsonFragments(text, open, close) {
@@ -63,8 +65,12 @@ function parseReply(text) {
 
 async function requestReply({ contents, systemInstruction }) {
   const { sendVertexRequest } = require('../utils/geminiRequest');
-  const config = { responseMimeType: 'application/json' };
-  return sendVertexRequest(contents, config, 'gemini-4-neon', systemInstruction);
+  return sendVertexRequest(contents, GENERATION_CONFIG, MESSAGE_MODEL, systemInstruction);
+}
+
+function countPromptTokens(prompt) {
+  const { countVertexTokens } = require('../utils/geminiRequest');
+  return countVertexTokens(prompt, MESSAGE_MODEL, GENERATION_CONFIG);
 }
 
 function formatApiError(error) {
@@ -91,13 +97,28 @@ function createSession(persona) {
   };
 }
 
-function logReport({ count, first, last }) {
+function sendCommandResponse(channel, text) {
+  // 메시지 미리보기에 코드 펜스가 있어도 시스템 응답 블록이 닫히지 않게 합니다.
+  const safe = text.replace(/`{3,}/g, run => [...run].join('\u200b'));
+  return channel.send({ content: '```\n' + safe + '\n```', allowedMentions: { parse: [] } })
+    .catch(() => console.error('[messageBot] 명령어 응답 전송 실패'));
+}
+
+async function sendLogReport(channel, session, batch, countTokens) {
+  const { count, first, last } = session.log;
   let content = `현재 로그 메시지 수: ${count}개`;
   if (count) {
     const preview = line => line.length > 400 ? line.slice(0, 400) + '…' : line;
     content += `\n첫 메시지: ${preview(first)}\n마지막 메시지: ${preview(last)}`;
   }
-  return { content, allowedMentions: { parse: [] } };
+  try {
+    const prompt = buildReplyPrompt(session.persona, session.history, session.failed.concat(batch));
+    const tokens = await countTokens(prompt);
+    content += `\n현재 입력 토큰 수: ${tokens.toLocaleString('ko-KR')}개`;
+  } catch (error) {
+    content += `\n현재 입력 토큰 수: 조회 실패 (${formatApiError(error)})`;
+  }
+  if (!session.cleared) await sendCommandResponse(channel, content);
 }
 
 async function reply(session, channel, batch, request, wait) {
@@ -161,7 +182,9 @@ async function reply(session, channel, batch, request, wait) {
   }
 }
 
-function createMessageHandler({ ownerId, personas = PERSONAS, request = requestReply, wait = sleep, download }) {
+function createMessageHandler({
+  ownerId, personas = PERSONAS, request = requestReply, countTokens = countPromptTokens, wait = sleep, download,
+}) {
   if (!ownerId) throw new Error('MESSAGE_BOT_USER_ID를 설정하세요.');
   const sessions = new Map();
   for (const persona of personas) {
@@ -191,18 +214,16 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
       // 이전 요청의 완료를 기다리지 않고 새 대화를 시작합니다.
       session.cleared = true;
       sessions.set(message.channelId, createSession(session.persona));
-      await message.channel.send('이 채널의 대화 기록과 대기 메시지를 초기화했습니다.')
-        .catch(() => console.error('[messageBot] 초기화 안내 전송 실패'));
-      return;
-    }
-    if (command === '!logcheck') {
-      await session.receiving;
-      if (session.cleared) return;
-      await message.channel.send(logReport(session.log))
-        .catch(() => console.error('[messageBot] 로그 요약 전송 실패'));
-      return;
+      return sendCommandResponse(message.channel, '이 채널의 대화 기록과 대기 메시지를 초기화했습니다.');
     }
     const batch = session.pending;
+    if (command === '!logcheck') {
+      // 먼저 도착한 입력과 답변까지만 반영합니다. 토큰 조회 중에도 새 입력을 받습니다.
+      session.receiving = session.receiving.then(() => session.queue);
+      await session.receiving;
+      if (session.cleared) return;
+      return sendLogReport(message.channel, session, batch, countTokens);
+    }
     if (command === '!reload') {
       // 기존 입력과 답변이 끝난 뒤 동기화하고, 이후 입력은 동기화 뒤에 처리합니다.
       session.receiving = session.receiving.then(async () => {
@@ -215,9 +236,7 @@ function createMessageHandler({ ownerId, personas = PERSONAS, request = requestR
         } catch {
           notice = '기록을 불러오지 못해 기존 로그를 유지했습니다. 메시지 기록 보기 권한과 첨부 파일을 확인해 주세요.';
         }
-        if (!session.cleared) {
-          await message.channel.send(notice).catch(() => console.error('[messageBot] 갱신 안내 전송 실패'));
-        }
+        if (!session.cleared) await sendCommandResponse(message.channel, notice);
       });
       return session.receiving;
     }

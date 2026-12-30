@@ -29,6 +29,7 @@ function setup(t, { request, download } = {}) {
   };
   const handle = createMessageHandler({
     ownerId: 'owner', personas: [{ channelId: 'a', name: '가', prompt: '설정' }],
+    countTokens: async () => 4321,
     download,
     request: async prompt => {
       calls.push(prompt.contents);
@@ -46,14 +47,17 @@ function setup(t, { request, download } = {}) {
 }
 
 test('명령어는 지우고 실제 요청에 포함된 마지막 입력에만 체크한다', async t => {
-  const { post, deleted, calls, reactions } = setup(t);
+  const { post, deleted, calls, reactions, sent } = setup(t);
   await post('!clear');
   await post('...');
   await post('첫 입력');
   const last = await post('마지막 입력');
   await post('!logcheck');
   await post('!reload');
+  assert.equal(sent.length, 3);
+  for (const row of sent) assert.match(row.content, /^```\n[\s\S]+\n```$/);
   await post('...');
+  assert.equal(sent.at(-1).content, '답변');
   assert.deepEqual(deleted, ['!clear', '...', '!logcheck', '!reload', '...']);
   assert.deepEqual(reactions, [[last.id, '✅']]);
   assert.equal(calls.length, 1);
@@ -80,7 +84,7 @@ test('초기화 이후 중복 본문도 ID로 대조하고 수정과 삭제를 �
   rows.delete(drop.id);
   await post('!reload');
   await post('!logcheck');
-  assert.equal(sent.at(-1).content, '현재 로그 메시지 수: 3개\n첫 메시지: 나: 수정한 첫 입력\n마지막 메시지: 나: 수정한 질문');
+  assert.equal(sent.at(-1).content, '```\n현재 로그 메시지 수: 3개\n첫 메시지: 나: 수정한 첫 입력\n마지막 메시지: 나: 수정한 질문\n현재 입력 토큰 수: 4,321개\n```');
   await post('...');
   assert.deepEqual(reactions.at(-1), [pending.id, '✅']);
   const history = calls.at(-1);
@@ -178,5 +182,5 @@ test('갱신 도중 초기화하면 이전 조회가 끝나도 새 로그에 반
   finish(new Map([[row.id, row]]));
   await reload;
   await post('!logcheck');
-  assert.equal(sent.at(-1).content, '현재 로그 메시지 수: 1개\n첫 메시지: 나: 새로 입력\n마지막 메시지: 나: 새로 입력');
+  assert.equal(sent.at(-1).content, '```\n현재 로그 메시지 수: 1개\n첫 메시지: 나: 새로 입력\n마지막 메시지: 나: 새로 입력\n현재 입력 토큰 수: 4,321개\n```');
 });
