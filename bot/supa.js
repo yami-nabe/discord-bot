@@ -18,7 +18,7 @@ const {
 const { sendLongMessage } = require('../utils/functions');
 const { sendVertexRequest } = require('../utils/geminiRequest');
 const { searchQuota, parseSearchRequest } = require('../utils/supaSearch');
-const { readPersonaImage } = require('../utils/supaImage');
+const { readPersonaMedia } = require('../utils/supaImage');
 const { PERSONAS, DEFAULT_PERSONA, matchPersonaRequest } = require('./prompts/personas');
 const {
   handleGachaCommand,
@@ -464,7 +464,7 @@ client.on('messageCreate', async (message) => {
         return;
       }
 
-      const { image, error } = await readPersonaImage(message.attachments);
+      const { image, error } = await readPersonaMedia(message);
       if (log.generation !== generation) return;
       if (error) {
         await message.reply(error);
@@ -490,7 +490,7 @@ client.on('messageCreate', async (message) => {
 
       log.add({
         timestamp: requestTimestamp,
-        content: image ? `${message.content} [이미지]` : message.content,
+        content: image ? `${message.content} [${image.mimeType === 'video/webm' ? '동영상' : '이미지'}]` : message.content,
         author: message.author.id,
         source: 'persona',
         personaId: persona.id,

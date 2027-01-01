@@ -19,7 +19,11 @@
     "discord.js": "^14.14.1",
     "dotenv": "^16.3.1",
     "form-data": "^4.0.0",
-    "openai": "^5.11.0"
+    "openai": "^5.11.0",
+    "sharp": "^0.32.6 || ^0.34.3"
+  },
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {
     "nodemon": "^3.0.2"

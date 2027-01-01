@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-const { readPersonaImage } = require('../utils/supaImage');
+const { readPersonaImage, readPersonaMedia } = require('../utils/supaImage');
 const { matchPersonaRequest } = require('../bot/prompts/personas');
 const { buildReplyPrompt } = require('../bot/prompts/supa-prompts');
 
@@ -61,7 +61,7 @@ function loadBot({ request = async () => 'answer', send, search, quota, download
     },
     '../utils/supaSearch': { ...require('../utils/supaSearch'), searchQuota: quota },
     '../utils/supaImage': {
-      readPersonaImage: (files) => readPersonaImage(files, download || (() => assert.fail('unexpected download'))),
+      readPersonaMedia: (message) => readPersonaMedia(message, download || (() => assert.fail('unexpected download'))),
     },
     './prompts/personas': {
       PERSONAS: [persona], DEFAULT_PERSONA: persona,
@@ -500,4 +500,150 @@ test('clear during search prevents the subsequent reply and preserves quota cons
   assert.equal(bot.apiCalls.length, 0);
   assert.equal(bot.quota.used, 1);
   assert.equal(bot.logToText(TARGET_CHANNEL), '');
+});
+
+// Two 32x32 frames: red for 120 ms, blue for 280 ms.
+const animations = {
+  gif: 'R0lGODlhIAAgAIAAAExpcf8AACH5BAUMAAAALAAAAAAgACAAAAIejI+py+0Po5y02ouz3rz7D4biSJbmiabqyrbuC5sFACH5BAUcAAAALAAAAAAgACAAgExpcQAA/wIejI+py+0Po5y02ouz3rz7D4biSJbmiabqyrbuC5sFADs=',
+  webp: 'UklGRoQAAABXRUJQVlA4WAoAAAACAAAAHwAAHwAAQU5JTQYAAAD/////AQBBTk1GKAAAAAAAAAAAAB8AAB8AAHgAAAJWUDhMDwAAAC8fwAcABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAB8AAB8AABgBAABWUDhMDwAAAC8fwAcABxDR//4HIqL/AQA=',
+};
+
+for (const [type, base64] of Object.entries(animations)) {
+  test(type + ' is attached to Gemini as a two-frame WebM with original timing', async () => {
+    const bot = loadBot({ download: async () => ({ data: Buffer.from(base64, 'base64') }) });
+    const input = withImages('@테스트 설명', [{
+      contentType: type === 'gif' ? 'application/octet-stream' : 'image/webp',
+      name: 'animation.' + type,
+    }]);
+    await bot.handle(input);
+    assert.equal(bot.apiCalls.length, 1, input.replies.join());
+    const { inlineData } = bot.apiCalls[0].contents.flatMap(m => m.parts).find(p => p.inlineData);
+    assert.equal(inlineData.mimeType, 'video/webm');
+    const video = Buffer.from(inlineData.data, 'base64');
+    assert.equal(video.readUInt32BE(), 0x1a45dfa3);
+    assert.ok(video.includes('webm') && video.includes('V_VP8'));
+    assert.equal(video.readDoubleBE(video.indexOf(Buffer.from('448988', 'hex')) + 3), 400);
+    assert.ok(video.includes(Buffer.from('e78178', 'hex'))); // Second cluster at 120 ms
+    assert.match(bot.logToText(TARGET_CHANNEL), /\[동영상\]/);
+    await bot.handle(message('@테스트 다음 질문'));
+    assert.doesNotMatch(JSON.stringify(bot.apiCalls[1]), /inlineData/);
+  });
+}
+
+test('static WebP passes through unchanged', async () => {
+  const data = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+  const { image } = await readPersonaImage(new Map([[0, { contentType: 'image/webp' }]]), async () => ({ data }));
+  assert.deepEqual(image, { mimeType: 'image/webp', data: data.toString('base64') });
+});
+
+test('broken GIF fails before search and reply', async () => {
+  const bot = loadBot({ download: async () => ({ data: Buffer.from('GIF89a') }) });
+  const input = withImages('@테스트 --search 검색어', [{ contentType: 'image/gif' }]);
+  await bot.handle(input);
+  assert.match(input.replies[0], /WebM/);
+  assert.equal(bot.apiCalls.length, 0);
+  assert.equal(bot.searchCalls.length, 0);
+});
+
+test('late KLIPY gifv preview sends the animation, not the thumbnail or proxy URL', async () => {
+  const client = new (require('node:events').EventEmitter)();
+  const url = 'https://images-ext-1.discordapp.net/external/token/https/static.klipy.com/x.gif';
+  const downloads = [];
+  const bot = loadBot({ download: async (src, options) => {
+    downloads.push(src);
+    assert.equal(options.maxRedirects, 0);
+    return { data: Buffer.from(animations.gif, 'base64') };
+  } });
+  const input = message('@테스트 설명 https://klipy.com/gifs/test', TARGET_CHANNEL, {
+    client, id: '1', embeds: [],
+  });
+  const task = bot.handle(input);
+  assert.equal(client.listenerCount('messageUpdate'), 1);
+  const embeds = [{ type: 'gifv', video: { proxyURL: url }, thumbnail: { url: 'https://static.klipy.com/x.png' } }];
+  client.emit('messageUpdate', null, { ...input, id: '2', embeds });
+  assert.equal(client.listenerCount('messageUpdate'), 1);
+  client.emit('messageUpdate', null, { ...input, embeds });
+  await task;
+  assert.equal(client.listenerCount('messageUpdate'), 0);
+  assert.deepEqual(downloads, [url]);
+  assert.equal(bot.apiCalls.length, 1);
+  assert.match(JSON.stringify(bot.apiCalls), /video\/webm/);
+  assert.doesNotMatch(JSON.stringify(bot.apiCalls), /external\/token/);
+  assert.match(bot.logToText(TARGET_CHANNEL), /\[동영상\]/);
+});
+
+test('embed image uses actual format even without a file extension', async () => {
+  const data = Buffer.from('89504e470d0a1a0a', 'hex');
+  const input = message('@테스트 https://example.org/link', TARGET_CHANNEL, {
+    embeds: [{ image: { url: 'https://example.org/original', proxyURL: 'https://media.discordapp.net/preview' } }],
+  });
+  const result = await readPersonaMedia(input, async () => ({ data }));
+  assert.deepEqual(result.image, { mimeType: 'image/png', data: data.toString('base64') });
+});
+
+test('uses a thumbnail if video fails and never downloads untrusted URLs', async () => {
+  const calls = [];
+  const thumbnail = 'https://media.tenor.com/static.jpg';
+  const video = 'https://static.klipy.com/broken.mp4';
+  const input = message('@테스트 https://example.com/', TARGET_CHANNEL, { embeds: [{
+    video: { url: video, proxyURL: 'https://127.0.0.1/a' },
+    image: { url: 'https://klipy.com.evil.example/a', proxyURL: 'http://media.discordapp.net/a' },
+    thumbnail: { url: thumbnail },
+  }] });
+  const result = await readPersonaMedia(input, async url => {
+    calls.push(url);
+    if (url === video) throw new Error('unavailable');
+    return { data: Buffer.from('ffd8ffe0', 'hex') };
+  });
+  assert.equal(result.image.mimeType, 'image/jpeg');
+  assert.deepEqual(calls, [video, thumbnail]);
+});
+
+test('direct uploads take priority over embeds and plain links do not trigger HTTP downloads', async () => {
+  const input = withImages('@테스트 https://klipy.com/gifs/test');
+  input.embeds = [{ image: { url: 'https://static.klipy.com/a.gif' } }];
+  const calls = [];
+  const get = async url => { calls.push(url); return { data: Buffer.from('uploaded') }; };
+  const result = await readPersonaMedia(input, get);
+  assert.equal(result.image.mimeType, 'image/png');
+  assert.deepEqual(await readPersonaMedia(message('@테스트 https://127.0.0.1/image'), get), {});
+  assert.deepEqual(calls, [input.attachments.get('0').url]);
+});
+
+test('WebM previews pass through and animated WebP previews become WebM', async () => {
+  const input = { embeds: [{ video: { url: 'https://media.tenor.com/file' } }] };
+  const first = await readPersonaMedia(input, async () => ({ data: Buffer.from(animations.webp, 'base64') }));
+  assert.equal(first.image.mimeType, 'video/webm');
+  const next = await readPersonaMedia(input, async () => ({ data: Buffer.from(first.image.data, 'base64') }));
+  assert.deepEqual(next, first);
+});
+
+test('MP4 preview conversion cleans up the temporary file on success and failure', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../utils/supaMp4.js'), 'utf8');
+  const input = Buffer.from('000000186674797069736f6d', 'hex');
+  const output = Buffer.from('1a45dfa3', 'hex');
+  let filename;
+  let fail = false;
+  const context = {
+    module: { exports: {} },
+    process: { env: { FFMPEG_PATH: 'test-ffmpeg' } },
+    require(name) {
+      if (name !== 'node:child_process') return require(name);
+      return { execFile(command, args, options, callback) {
+        assert.equal(command, 'test-ffmpeg');
+        filename = args[args.indexOf('-i') + 1];
+        assert.deepEqual(fs.readFileSync(filename), input);
+        assert.equal(options.maxBuffer, 1024);
+        assert.equal(args.at(-2), 'webm');
+        callback(fail ? new Error('conversion failed') : null, { stdout: output });
+      } };
+    },
+  };
+  vm.runInNewContext(source, context);
+  const { mp4ToWebM } = context.module.exports;
+  assert.deepEqual(await mp4ToWebM(input, 1024), output);
+  assert.equal(fs.existsSync(path.dirname(filename)), false);
+  fail = true;
+  await assert.rejects(mp4ToWebM(input, 1024), /conversion failed/);
+  assert.equal(fs.existsSync(path.dirname(filename)), false);
 });

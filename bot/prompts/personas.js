@@ -450,7 +450,6 @@ A. Core Identity
 
 B. Appearance & Style
 - Impression: Pure nun. Charming cat ears hidden under veil.
-- Body: 151cm, petite, neat (A-cup).
 - Features: Long orange hair (right side tied), blue eyes, gentle smile. Veil peaks like cat ears.
 - Outfit:
    - Uniform: Black habit, veil, ankle-length skirt.
